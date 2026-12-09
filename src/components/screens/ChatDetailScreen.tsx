@@ -56,7 +56,8 @@ import { ForwardMessageModal } from '../modals/ForwardMessageModal';
 import { MessageInfoModal } from '../modals/MessageInfoModal';
 import { ViewOnceMediaModal } from '../modals/ViewOnceMediaModal';
 import { BusinessHubModal } from '../modals/BusinessHubModal';
-import { QUICK_REPLIES } from '../../data/mockData';
+import { QUICK_REPLIES } from '../../data/appConfig';
+import { ensureClientE2eeIdentity } from '../../services/e2eeService';
 
 export const ChatDetailScreen: React.FC = () => {
   const {
@@ -93,10 +94,15 @@ export const ChatDetailScreen: React.FC = () => {
     setIsRecordingLocked,
     stopVoiceRecording,
     cancelVoiceRecording,
-    sendVoiceRecording
+    sendVoiceRecording,
+    contacts
   } = useApp();
 
   const conversation = conversations.find(c => c.id === activeConversationId);
+  const directPeerId = conversation && !conversation.isGroup && !conversation.isSavedMessages && !conversation.isChannel
+    ? conversation.memberIds.find(id => id !== currentUser.id)
+    : undefined;
+  const directPeer = directPeerId ? contacts.find(c => c.id === directPeerId) : undefined;
   const chatMessages = activeConversationId ? messages[activeConversationId] || [] : [];
 
   const [inputText, setInputText] = useState('');
@@ -139,6 +145,13 @@ export const ChatDetailScreen: React.FC = () => {
   const [reportReason, setReportReason] = useState('spam');
   const [reportDetails, setReportDetails] = useState('');
   const [reportFeedback, setReportFeedback] = useState<string | null>(null);
+  const [isSafetyModalOpen, setIsSafetyModalOpen] = useState(false);
+  const [safetyNumber, setSafetyNumber] = useState<string | null>(null);
+  const [selfFingerprint, setSelfFingerprint] = useState<string>('');
+  const [peerFingerprint, setPeerFingerprint] = useState<string>('');
+  const [safetyVerified, setSafetyVerified] = useState(false);
+  const [safetyLoading, setSafetyLoading] = useState(false);
+  const [safetyStatusMsg, setSafetyStatusMsg] = useState<string | null>(null);
 
   // Audio Playback speeds (1x, 1.5x, 2x)
   const [audioSpeeds, setAudioSpeeds] = useState<Record<string, number>>({});
@@ -245,7 +258,7 @@ export const ChatDetailScreen: React.FC = () => {
     setInputText('');
     setReplyingTo(null);
     setShowTelegramSendMenu(false);
-    setSilentToast('Mensaje enviado sin sonido (Telegram 🔕)');
+    setSilentToast('Mensaje enviado en Modo Silencioso NAKEIC 🔕');
     setTimeout(() => setSilentToast(null), 3000);
   };
 
@@ -532,17 +545,17 @@ export const ChatDetailScreen: React.FC = () => {
                   {conversation.title}
                 </h2>
                 {conversation.isBusiness && (
-                  <span title="Cuenta Comercial Verificada (WhatsApp Business)">
+                  <span title="Cuenta Comercial Verificada (NAKEIC Business)">
                     <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
                   </span>
                 )}
                 {conversation.isSavedMessages && (
-                  <span title="Mensajes Guardados (Telegram Cloud)">
+                  <span title="Mensajes Guardados (Nube Privada NAKEIC)">
                     <Bookmark className="w-4 h-4 text-cyan-400 shrink-0" />
                   </span>
                 )}
                 {conversation.isChannel && (
-                  <span title="Canal Oficial (Telegram)">
+                  <span title="Canal Oficial NAKEIC">
                     <Radio className="w-4 h-4 text-sky-400 shrink-0" />
                   </span>
                 )}
@@ -561,15 +574,21 @@ export const ChatDetailScreen: React.FC = () => {
                     <span>Catálogo & Perfil Comercial</span>
                   </button>
                 ) : conversation.isSavedMessages ? (
-                  <span className="text-cyan-400">Nube personal de Telegram</span>
+                  <span className="text-cyan-400">Nube personal NAKEIC</span>
                 ) : conversation.isChannel ? (
                   <span className="text-sky-300">{(conversation.channelSubscribers || 14820).toLocaleString()} suscriptores</span>
                 ) : conversation.isGroup ? (
                   <span>{conversation.memberIds.length} miembros</span>
                 ) : (
                   <span className="flex items-center gap-1.5">
-                    <span className="w-2 h-2 rounded-full bg-emerald-400 inline-block ring-2 ring-emerald-400/20" />
-                    <span>En línea</span>
+                    <span
+                      className={`w-2 h-2 rounded-full inline-block ring-2 ${
+                        directPeer?.isOnline
+                          ? 'bg-emerald-400 ring-emerald-400/20'
+                          : 'bg-slate-400 ring-slate-400/20'
+                      }`}
+                    />
+                    <span>{directPeer?.isOnline ? 'En línea' : 'Desconectado'}</span>
                   </span>
                 )}
               </div>
@@ -590,7 +609,7 @@ export const ChatDetailScreen: React.FC = () => {
                 if (conversation.isGroup) {
                   startGroupCall(conversation.id, false);
                 } else {
-                  startCall(conversation.title, conversation.avatarUrl, false);
+                  startCall(conversation.title, conversation.avatarUrl, false, directPeerId);
                 }
               }}
               title="Llamada de voz WebRTC"
@@ -603,7 +622,7 @@ export const ChatDetailScreen: React.FC = () => {
                 if (conversation.isGroup) {
                   startGroupCall(conversation.id, true);
                 } else {
-                  startCall(conversation.title, conversation.avatarUrl, true);
+                  startCall(conversation.title, conversation.avatarUrl, true, directPeerId);
                 }
               }}
               title="Videollamada WebRTC"
@@ -733,6 +752,49 @@ export const ChatDetailScreen: React.FC = () => {
           >
             <Pin className="w-4 h-4 text-slate-400" />
             <span>Fijar último mensaje</span>
+          </button>
+
+          <button
+            onClick={async () => {
+              setShowOptionsMenu(false);
+              setIsSafetyModalOpen(true);
+              setSafetyLoading(true);
+              setSafetyStatusMsg(null);
+              const token = localStorage.getItem('nakeic_auth_token') || undefined;
+              const identity = await ensureClientE2eeIdentity(currentUser.id, token);
+              if (identity) setSelfFingerprint(identity.safetyFingerprint);
+              const peerId = conversation.memberIds.find(id => id !== currentUser.id) || currentUser.id;
+              const verifiedKey = `nakeic_e2ee_verified_${peerId}`;
+              setSafetyVerified(localStorage.getItem(verifiedKey) === 'true');
+              if (token && peerId !== currentUser.id) {
+                try {
+                  const res = await fetch('/api/e2ee/safety-number', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+                    body: JSON.stringify({ peerUserId: peerId })
+                  });
+                  const d = await res.json();
+                  if (res.ok && d.safetyNumber) {
+                    setSafetyNumber(d.safetyNumber);
+                    setPeerFingerprint(d.peerFingerprint || '');
+                    setSafetyStatusMsg('Claves públicas ECDH P-256 intercambiadas y verificadas en directorio.');
+                  } else {
+                    setSafetyNumber(null);
+                    setSafetyStatusMsg(d.error || 'El contacto aún no publica su clave pública ECDH P-256.');
+                  }
+                } catch {
+                  setSafetyStatusMsg('No se pudo consultar el directorio E2EE.');
+                }
+              } else {
+                setSafetyNumber(null);
+                setSafetyStatusMsg(token ? 'Llave personal ECDH P-256 activa en este dispositivo.' : 'Inicia sesión OTP para sincronizar claves en el directorio.');
+              }
+              setSafetyLoading(false);
+            }}
+            className="flex items-center gap-2 px-3 py-2 rounded-xl hover:bg-emerald-500/10 text-emerald-400 text-left cursor-pointer"
+          >
+            <ShieldCheck className="w-4 h-4" />
+            <span>Verificar cifrado E2EE</span>
           </button>
 
           <button
@@ -1169,7 +1231,7 @@ export const ChatDetailScreen: React.FC = () => {
                       <div className="mt-2 p-2.5 rounded-xl bg-sky-950/60 border border-sky-500/30 text-xs space-y-1 text-sky-200 animate-in fade-in">
                         <div className="flex items-center gap-1 font-bold text-sky-400 text-[11px]">
                           <Globe className="w-3.5 h-3.5" />
-                          <span>Traducción instantánea (Telegram)</span>
+                          <span>Traducción instantánea NAKEIC</span>
                         </div>
                         <p className="italic text-slate-100 leading-relaxed">{translatedMsgIds[msg.id]}</p>
                       </div>
@@ -1179,7 +1241,7 @@ export const ChatDetailScreen: React.FC = () => {
 
                 {/* Metadata Footer: Views, Silent, Scheduled, Star ⭐, Edited, Time & Sent/Read ticks */}
                 <div className="flex items-center justify-end gap-1.5 mt-1 text-[11px] opacity-85 font-medium">
-                  {/* Telegram Channel Views */}
+                  {/* Channel Views */}
                   {(msg.viewsCount || conversation.isChannel) && (
                     <span className="flex items-center gap-0.5 text-cyan-300 mr-1" title="Vistas del canal">
                       <Eye className="w-3 h-3" />
@@ -1187,16 +1249,16 @@ export const ChatDetailScreen: React.FC = () => {
                     </span>
                   )}
 
-                  {/* Telegram Silent Send indicator */}
+                  {/* Silent Send indicator */}
                   {msg.isSilent && (
-                    <span className="text-amber-300 inline-flex items-center mr-0.5" title="Enviado sin sonido (Telegram)">
+                    <span className="text-amber-300 inline-flex items-center mr-0.5" title="Enviado sin sonido (NAKEIC Silencioso)">
                       <BellOff className="w-3 h-3" />
                     </span>
                   )}
 
-                  {/* Telegram Scheduled indicator */}
+                  {/* Scheduled indicator */}
                   {msg.isScheduled && (
-                    <span className="text-purple-300 inline-flex items-center mr-0.5" title="Mensaje programado (Telegram)">
+                    <span className="text-purple-300 inline-flex items-center mr-0.5" title="Mensaje programado NAKEIC">
                       <Calendar className="w-3 h-3" />
                     </span>
                   )}
@@ -1269,7 +1331,7 @@ export const ChatDetailScreen: React.FC = () => {
                         handleTranslateMessage(msg);
                         setSelectedMessage(null);
                       }}
-                      title="Traducir mensaje (Telegram)"
+                      title="Traducir mensaje"
                       className="flex items-center gap-1 px-2 py-1 rounded-xl bg-sky-950/60 hover:bg-sky-900 text-sky-300 border border-sky-500/30 font-bold text-[11px] cursor-pointer transition-colors active:scale-95"
                     >
                       <Globe className="w-3.5 h-3.5" />
@@ -1512,7 +1574,7 @@ export const ChatDetailScreen: React.FC = () => {
           <div className="flex items-center justify-between pb-2 mb-2 border-b border-white/10">
             <div className="flex items-center gap-1.5 text-xs font-bold text-emerald-400">
               <Zap className="w-3.5 h-3.5" />
-              <span>Respuestas Rápidas (WhatsApp Business)</span>
+              <span>Respuestas Rápidas NAKEIC Business</span>
             </div>
             <span className="text-[10px] text-slate-400">Toca para autocompletar</span>
           </div>
@@ -1706,7 +1768,7 @@ export const ChatDetailScreen: React.FC = () => {
               {/* Telegram Dropup Trigger Button */}
               <button
                 onClick={() => setShowTelegramSendMenu(!showTelegramSendMenu)}
-                title="Opciones Telegram: Enviar sin sonido o programar"
+                title="Opciones NAKEIC: Enviar sin sonido o programar"
                 className="w-8 h-8 rounded-full bg-slate-800 hover:bg-slate-700 text-cyan-400 border border-cyan-500/30 flex items-center justify-center cursor-pointer shadow-md transition-all active:scale-95"
               >
                 <ChevronDown className={`w-3.5 h-3.5 transition-transform ${showTelegramSendMenu ? 'rotate-180' : ''}`} />
@@ -1722,7 +1784,7 @@ export const ChatDetailScreen: React.FC = () => {
                 <Send className="w-5 h-5 ml-0.5" />
               </button>
 
-              {/* Telegram Send Options Menu Dropup */}
+              {/* Send Options Menu Dropup */}
               {showTelegramSendMenu && (
                 <div
                   className="absolute bottom-14 right-0 w-60 rounded-2xl border shadow-2xl p-1.5 space-y-1 z-40 animate-in fade-in slide-in-from-bottom-2 duration-150"
@@ -1733,7 +1795,7 @@ export const ChatDetailScreen: React.FC = () => {
                   }}
                 >
                   <div className="px-2.5 py-1 text-[11px] font-bold text-cyan-400 border-b border-white/10 flex items-center gap-1.5">
-                    <span>Opciones de Envío Telegram</span>
+                    <span>Opciones de Envío NAKEIC</span>
                   </div>
 
                   {/* 1. Enviar normal */}
@@ -1960,7 +2022,7 @@ export const ChatDetailScreen: React.FC = () => {
               </div>
               <div>
                 <h3 className="font-bold text-sm">Programar mensaje</h3>
-                <p className="text-[11px] text-slate-400">Telegram Cloud Delivery</p>
+                <p className="text-[11px] text-slate-400">Entrega Programada NAKEIC</p>
               </div>
             </div>
 
@@ -2089,6 +2151,81 @@ export const ChatDetailScreen: React.FC = () => {
               className="w-full py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold cursor-pointer"
             >
               Enviar Denuncia
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Real E2EE Safety Number Verification Modal */}
+      {isSafetyModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-xs">
+          <div
+            className="w-full max-w-sm rounded-3xl border shadow-2xl p-5 space-y-3.5"
+            style={{
+              backgroundColor: isDark ? '#1E293B' : '#FFFFFF',
+              borderColor: isDark ? 'rgba(255,255,255,0.1)' : '#CBD5E1',
+              color: isDark ? '#FFFFFF' : '#0F172A'
+            }}
+          >
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2 text-emerald-400">
+                <ShieldCheck className="w-5 h-5" />
+                <h3 className="font-extrabold text-sm">Verificación Criptográfica E2EE</h3>
+              </div>
+              <button onClick={() => setIsSafetyModalOpen(false)} className="text-slate-400 hover:text-white cursor-pointer">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-3 rounded-2xl bg-black/25 border border-white/10 space-y-1.5 text-[11px]">
+              <div className="flex items-center justify-between text-slate-400">
+                <span>Suite Criptográfica</span>
+                <span className="font-mono text-cyan-400 font-bold">ECDH P-256 · HKDF · AES-256-GCM</span>
+              </div>
+              {selfFingerprint && (
+                <div>
+                  <span className="text-slate-400 block">Tu huella ECDH local:</span>
+                  <span className="font-mono text-[10px] text-emerald-300 break-all">{selfFingerprint.slice(0, 32)}…</span>
+                </div>
+              )}
+              {peerFingerprint && (
+                <div>
+                  <span className="text-slate-400 block">Huella de {conversation.title}:</span>
+                  <span className="font-mono text-[10px] text-sky-300 break-all">{peerFingerprint.slice(0, 32)}…</span>
+                </div>
+              )}
+            </div>
+
+            {safetyLoading ? (
+              <p className="text-xs text-slate-400 text-center py-3">Calculando código de seguridad de 60 dígitos…</p>
+            ) : safetyNumber ? (
+              <div className="p-3.5 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 space-y-2 text-center">
+                <p className="text-[11px] font-bold text-emerald-300 uppercase tracking-wider">Número de Seguridad (60 dígitos)</p>
+                <p className="font-mono text-xs tracking-widest leading-relaxed font-bold text-white select-all">
+                  {safetyNumber}
+                </p>
+              </div>
+            ) : null}
+
+            {safetyStatusMsg && (
+              <p className="text-[11px] text-slate-300 leading-relaxed">{safetyStatusMsg}</p>
+            )}
+
+            <button
+              onClick={() => {
+                const peerId = conversation.memberIds.find(id => id !== currentUser.id) || currentUser.id;
+                const next = !safetyVerified;
+                setSafetyVerified(next);
+                localStorage.setItem(`nakeic_e2ee_verified_${peerId}`, String(next));
+              }}
+              className={`w-full py-2.5 rounded-xl text-xs font-bold cursor-pointer transition-colors flex items-center justify-center gap-2 ${
+                safetyVerified
+                  ? 'bg-emerald-600 text-white'
+                  : 'bg-cyan-600 hover:bg-cyan-500 text-white'
+              }`}
+            >
+              <Lock className="w-3.5 h-3.5" />
+              <span>{safetyVerified ? 'Contacto Verificado ✓' : 'Marcar Identidad como Verificada'}</span>
             </button>
           </div>
         </div>

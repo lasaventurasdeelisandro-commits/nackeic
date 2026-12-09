@@ -40,7 +40,7 @@ export const TopDownloaderBanner: React.FC<TopDownloaderBannerProps> = ({ onOpen
       <div className="rounded-2xl bg-gradient-to-r from-slate-900 via-slate-900 to-slate-950 border border-emerald-500/40 shadow-xl shadow-emerald-950/20 p-2.5 sm:p-3">
         {/* Top bar with Title and Main Actions */}
         <div className="flex flex-wrap items-center justify-between gap-3">
-          {/* Label indicating this is the official installer right under Android Simulator */}
+          {/* Label indicating the official installer */}
           <div className="flex items-center gap-3">
             <div className="relative w-12 h-12 rounded-2xl overflow-hidden shadow-xl ring-2 ring-emerald-400/80 shrink-0 bg-slate-950">
               <img

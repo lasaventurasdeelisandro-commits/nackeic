@@ -231,10 +231,13 @@ export interface EphemeralStatus {
 export interface Contact {
   id: string;
   name: string;
+  username?: string;
   phoneNumber: string;
   avatarUrl: string;
   bio: string;
   isRegistered: boolean;
+  isOnline?: boolean;
+  lastSeen?: string | number;
 }
 
 export interface ActiveCallState {
@@ -352,6 +355,39 @@ export interface LiveRtcConfig {
   turnConfigured: boolean;
 }
 
+export interface LivePollOption {
+  id: string;
+  text: string;
+  votes: number;
+}
+
+export interface LivePoll {
+  id: string;
+  roomId: string;
+  hostId: string;
+  question: string;
+  status: 'active' | 'closed';
+  totalVotes: number;
+  createdAt: number;
+  closesAt: number;
+  options: LivePollOption[];
+}
+
+export interface LiveCoinDrop {
+  id: string;
+  roomId: string;
+  sponsorUserId: string;
+  sponsorName: string;
+  totalCoins: number;
+  remainingCoins: number;
+  totalSlots: number;
+  claimedCount: number;
+  claimedUserIds: string[];
+  status: 'active' | 'claimed_all' | 'expired';
+  createdAt: number;
+  expiresAt: number;
+}
+
 export interface LiveStreamRoom {
   id: string;
   hostId: string;
@@ -374,6 +410,11 @@ export interface LiveStreamRoom {
   giftsCount: number;
   earnedCoins?: number;
   followersCount: number;
+  hypeScore?: number;
+  hypeGoal?: number;
+  hypeLevel?: number;
+  activePoll?: LivePoll | null;
+  activeDrop?: LiveCoinDrop | null;
   isAudioMuted: boolean;
   isVideoPaused: boolean;
   pinnedComment?: { id: string; userName: string; text: string } | null;
@@ -438,4 +479,48 @@ export interface PayoutRequest {
   createdAt: number;
 }
 
+export interface EngagementMission {
+  id: 'send_messages' | 'react_live' | 'view_or_post_status' | 'send_gift_or_drop';
+  title: string;
+  description: string;
+  target: number;
+  progress: number;
+  rewardCoins: number;
+  rewardXp: number;
+  claimed: boolean;
+}
 
+export interface EngagementProfile {
+  userId: string;
+  streakDays: number;
+  bestStreak: number;
+  lastCheckInDate: string | null;
+  xp: number;
+  level: number;
+  tier: 'Explorador' | 'Creador' | 'Estrella' | 'Leyenda';
+  totalCheckIns: number;
+  missionsDate: string;
+  missions: EngagementMission[];
+  currentLevelBaseXp: number;
+  nextLevelXp: number;
+  canCheckInToday: boolean;
+  nextCheckInReward: {
+    dayIndex: number;
+    coins: number;
+    xp: number;
+    alreadyClaimedToday: boolean;
+  };
+  streakScheduleCoins: number[];
+}
+
+export interface EngagementLeaderboardEntry {
+  userId: string;
+  displayName: string;
+  username: string;
+  avatarUrl: string;
+  xp: number;
+  level: number;
+  tier: string;
+  streakDays: number;
+  bestStreak: number;
+}

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   X,
   Briefcase,
@@ -22,7 +22,7 @@ import {
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { BusinessProduct, ChatLabelType, QuickReply } from '../../types';
-import { OFFICIAL_CATALOG, QUICK_REPLIES, BUSINESS_LABELS } from '../../data/mockData';
+import { OFFICIAL_CATALOG, QUICK_REPLIES, BUSINESS_LABELS } from '../../data/appConfig';
 
 interface BusinessHubModalProps {
   isOpen: boolean;
@@ -39,27 +39,66 @@ export const BusinessHubModal: React.FC<BusinessHubModalProps> = ({
   onSendProductToChat,
   activeConversationId
 }) => {
-  const { theme, conversations } = useApp();
+  const { theme, conversations, messages, currentUser } = useApp();
   const [activeTab, setActiveTab] = useState<'catalog' | 'profile' | 'replies' | 'labels' | 'analytics'>(initialTab);
   const [catalog, setCatalog] = useState<BusinessProduct[]>(OFFICIAL_CATALOG);
   const [quickReplies, setQuickReplies] = useState<QuickReply[]>(QUICK_REPLIES);
   const [newShortcut, setNewShortcut] = useState('');
   const [newReplyText, setNewReplyText] = useState('');
   const [showAddReply, setShowAddReply] = useState(false);
+  const [showAddProduct, setShowAddProduct] = useState(false);
+  const [newProdTitle, setNewProdTitle] = useState('');
+  const [newProdPrice, setNewProdPrice] = useState('');
+  const [newProdDesc, setNewProdDesc] = useState('');
   const [productSentToast, setProductSentToast] = useState<string | null>(null);
 
-  // Business profile state
-  const [businessName, setBusinessName] = useState('NAKEIC Store & Soluciones Oficial');
-  const [category, setCategory] = useState('Tecnología, Dispositivos & Software');
+  // Business profile state (initialized cleanly from current user)
+  const [businessName, setBusinessName] = useState(currentUser.displayName ? `${currentUser.displayName} · Empresa` : 'Cuenta Comercial NAKEIC');
+  const [category, setCategory] = useState('Comercio y Servicios');
   const [hours, setHours] = useState('Lun - Sáb: 9:00 AM - 8:00 PM');
-  const [address, setAddress] = useState('Paseo de la Reforma 222, Piso 18, CDMX');
-  const [website, setWebsite] = useState('https://nakeic.com');
-  const [email, setEmail] = useState('ventas@nakeic.com');
+  const [address, setAddress] = useState('');
+  const [website, setWebsite] = useState('https://nakeic.chat');
+  const [email, setEmail] = useState('');
   const [isSavedToast, setIsSavedToast] = useState(false);
 
   const isDark = theme.mode === 'dark' || (theme.mode === 'system' && true);
 
+  useEffect(() => {
+    if (!isOpen || !currentUser.id) return;
+    fetch(`/api/business/catalog?userId=${encodeURIComponent(currentUser.id)}`)
+      .then(r => (r.ok ? r.json() : null))
+      .then(data => {
+        if (Array.isArray(data) && data.length > 0) setCatalog(data);
+      })
+      .catch(() => {});
+
+    fetch(`/api/business/quick-replies?userId=${encodeURIComponent(currentUser.id)}`)
+      .then(r => (r.ok ? r.json() : null))
+      .then(data => {
+        if (Array.isArray(data) && data.length > 0) {
+          setQuickReplies(
+            data.map((q: { shortcut: string; title?: string; text: string }) => ({
+              shortcut: q.shortcut,
+              title: q.title || q.shortcut.replace('/', ''),
+              text: q.text
+            }))
+          );
+        }
+      })
+      .catch(() => {});
+  }, [isOpen, currentUser.id]);
+
   if (!isOpen) return null;
+
+  const totalRealMessages = Object.values(messages).reduce((acc, list) => acc + list.length, 0);
+  const deliveredMessages = Object.values(messages)
+    .flat()
+    .filter(m => m.status === 'delivered' || m.status === 'read').length;
+  const deliveryRate = totalRealMessages > 0 ? Math.round((deliveredMessages / totalRealMessages) * 100) : 100;
+  const labeledConversationsCount = conversations.filter(c => Boolean(c.label)).length;
+  const productSharesCount = Object.values(messages)
+    .flat()
+    .filter(m => Boolean(m.productCard)).length;
 
   const handleSendProduct = (product: BusinessProduct) => {
     if (onSendProductToChat) {
@@ -69,13 +108,65 @@ export const BusinessHubModal: React.FC<BusinessHubModalProps> = ({
     }
   };
 
-  const handleAddQuickReply = (e: React.FormEvent) => {
+  const handleAddProduct = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newProdTitle.trim() || !newProdPrice.trim()) return;
+    const token = localStorage.getItem('nakeic_auth_token');
+    try {
+      const res = await fetch('/api/business/catalog', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {})
+        },
+        body: JSON.stringify({
+          title: newProdTitle.trim(),
+          price: newProdPrice.trim(),
+          description: newProdDesc.trim(),
+          category: 'Catálogo',
+          imageUrl: '/nakeic_logo.jpg'
+        })
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (data.product) {
+          setCatalog(prev => [...prev, { ...data.product, inStock: true }]);
+        }
+      }
+    } catch {
+      // ignore network failure cleanly
+    }
+    setNewProdTitle('');
+    setNewProdPrice('');
+    setNewProdDesc('');
+    setShowAddProduct(false);
+  };
+
+  const handleAddQuickReply = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newShortcut.trim() || !newReplyText.trim()) return;
     const formattedShortcut = newShortcut.startsWith('/') ? newShortcut : `/${newShortcut}`;
+    const token = localStorage.getItem('nakeic_auth_token');
+    if (token) {
+      try {
+        await fetch('/api/business/quick-replies', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`
+          },
+          body: JSON.stringify({
+            shortcut: formattedShortcut,
+            text: newReplyText.trim()
+          })
+        });
+      } catch {
+        // ignore network failure cleanly
+      }
+    }
     setQuickReplies(prev => [
       ...prev,
-      { shortcut: formattedShortcut, title: newShortcut.replace('/', ''), text: newReplyText }
+      { shortcut: formattedShortcut, title: newShortcut.replace('/', ''), text: newReplyText.trim() }
     ]);
     setNewShortcut('');
     setNewReplyText('');
@@ -109,10 +200,10 @@ export const BusinessHubModal: React.FC<BusinessHubModalProps> = ({
                 <h2 className="text-base font-extrabold tracking-tight">Herramientas de Empresa</h2>
                 <span className="flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-400 text-[10px] font-bold border border-emerald-500/30">
                   <CheckCircle2 className="w-3 h-3 text-emerald-400" />
-                  Business + Telegram
+                  NAKEIC Business
                 </span>
               </div>
-              <p className="text-xs text-slate-400">WhatsApp Business & Telegram Power Tools</p>
+              <p className="text-xs text-slate-400">Catálogo Comercial, Respuestas Rápidas y Etiquetas</p>
             </div>
           </div>
           <button
@@ -177,15 +268,67 @@ export const BusinessHubModal: React.FC<BusinessHubModalProps> = ({
           {/* TAB 1: PRODUCT CATALOG */}
           {activeTab === 'catalog' && (
             <div className="space-y-4">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2">
                 <div>
-                  <h3 className="text-sm font-bold">Catálogo Oficial de Productos</h3>
-                  <p className="text-xs text-slate-400">Muestra artículos con precio y envíalos directo a clientes</p>
+                  <h3 className="text-sm font-bold">Catálogo Comercial</h3>
+                  <p className="text-xs text-slate-400">Comparte tus productos reales directo en los chats</p>
                 </div>
-                <span className="text-xs font-extrabold px-2.5 py-1 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
-                  {catalog.length} artículos
-                </span>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    onClick={() => setShowAddProduct(prev => !prev)}
+                    className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-400 border border-emerald-500/30 text-xs font-bold cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Agregar</span>
+                  </button>
+                </div>
               </div>
+
+              {showAddProduct && (
+                <form
+                  onSubmit={handleAddProduct}
+                  className="p-3.5 rounded-2xl bg-black/30 border border-emerald-500/30 space-y-2"
+                >
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <input
+                      type="text"
+                      placeholder="Nombre del producto o servicio"
+                      value={newProdTitle}
+                      onChange={e => setNewProdTitle(e.target.value)}
+                      className="px-3 py-2 rounded-xl bg-white/5 border border-white/10 text-xs text-white outline-none"
+                    />
+                    <input
+                      type="text"
+                      placeholder="Precio (ej: $45 USD)"
+                      value={newProdPrice}
+                      onChange={e => setNewProdPrice(e.target.value)}
+                      className="px-3 py-2 rounded-xl bg-white/5 border border-white/10 text-xs text-white outline-none"
+                    />
+                  </div>
+                  <input
+                    type="text"
+                    placeholder="Descripción breve..."
+                    value={newProdDesc}
+                    onChange={e => setNewProdDesc(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl bg-white/5 border border-white/10 text-xs text-white outline-none"
+                  />
+                  <div className="flex justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowAddProduct(false)}
+                      className="px-3 py-1.5 rounded-xl bg-white/5 text-xs text-slate-300 cursor-pointer"
+                    >
+                      Cancelar
+                    </button>
+                    <button
+                      type="submit"
+                      className="px-3.5 py-1.5 rounded-xl bg-emerald-500 text-slate-950 text-xs font-black cursor-pointer"
+                    >
+                      Guardar producto
+                    </button>
+                  </div>
+                </form>
+              )}
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 {catalog.map(prod => (
@@ -422,7 +565,7 @@ export const BusinessHubModal: React.FC<BusinessHubModalProps> = ({
             <div className="space-y-3.5 text-xs">
               <div>
                 <h3 className="text-sm font-bold">Etiquetas para Clientes y Conversaciones</h3>
-                <p className="text-xs text-slate-400">Organiza tus pedidos y clasifica a tus clientes como en WhatsApp Business</p>
+                <p className="text-xs text-slate-400">Organiza tus pedidos y clasifica a tus clientes directamente en NAKEIC Business</p>
               </div>
 
               <div className="space-y-2.5">
@@ -468,34 +611,34 @@ export const BusinessHubModal: React.FC<BusinessHubModalProps> = ({
             </div>
           )}
 
-          {/* TAB 5: ANALYTICS */}
+          {/* TAB 5: REAL-TIME ACCOUNT ANALYTICS */}
           {activeTab === 'analytics' && (
             <div className="space-y-3.5 text-xs">
               <div>
-                <h3 className="text-sm font-bold">Estadísticas Comerciales</h3>
-                <p className="text-xs text-slate-400">Rendimiento en tiempo real de tu canal de ventas</p>
+                <h3 className="text-sm font-bold">Estadísticas Reales de tu Cuenta</h3>
+                <p className="text-xs text-slate-400">Datos en vivo de tus conversaciones y catálogo guardados</p>
               </div>
 
               <div className="grid grid-cols-2 gap-3">
                 <div className="p-3.5 rounded-2xl bg-cyan-500/10 border border-cyan-500/20">
                   <span className="text-slate-400 block mb-1">Mensajes Totales</span>
-                  <span className="text-xl font-black text-cyan-400">1,248</span>
-                  <span className="text-[10px] text-cyan-300 block mt-0.5">↑ 18% esta semana</span>
+                  <span className="text-xl font-black text-cyan-400 tabular-nums">{totalRealMessages}</span>
+                  <span className="text-[10px] text-cyan-300 block mt-0.5">{conversations.length} chats activos</span>
                 </div>
                 <div className="p-3.5 rounded-2xl bg-emerald-500/10 border border-emerald-500/20">
                   <span className="text-slate-400 block mb-1">Tasa de Entrega</span>
-                  <span className="text-xl font-black text-emerald-400">99.8%</span>
-                  <span className="text-[10px] text-emerald-300 block mt-0.5">Cifrado E2EE nativo</span>
+                  <span className="text-xl font-black text-emerald-400 tabular-nums">{deliveryRate}%</span>
+                  <span className="text-[10px] text-emerald-300 block mt-0.5">Cifrado E2EE real</span>
                 </div>
                 <div className="p-3.5 rounded-2xl bg-purple-500/10 border border-purple-500/20">
-                  <span className="text-slate-400 block mb-1">Vistas de Catálogo</span>
-                  <span className="text-xl font-black text-purple-400">482</span>
-                  <span className="text-[10px] text-purple-300 block mt-0.5">38 pedidos generados</span>
+                  <span className="text-slate-400 block mb-1">Productos en Catálogo</span>
+                  <span className="text-xl font-black text-purple-400 tabular-nums">{catalog.length}</span>
+                  <span className="text-[10px] text-purple-300 block mt-0.5">{productSharesCount} enviados en chat</span>
                 </div>
                 <div className="p-3.5 rounded-2xl bg-amber-500/10 border border-amber-500/20">
-                  <span className="text-slate-400 block mb-1">Nuevos Clientes</span>
-                  <span className="text-xl font-black text-amber-400">64</span>
-                  <span className="text-[10px] text-amber-300 block mt-0.5">Etiquetados automáticamente</span>
+                  <span className="text-slate-400 block mb-1">Chats Etiquetados</span>
+                  <span className="text-xl font-black text-amber-400 tabular-nums">{labeledConversationsCount}</span>
+                  <span className="text-[10px] text-amber-300 block mt-0.5">Clientes organizados</span>
                 </div>
               </div>
             </div>

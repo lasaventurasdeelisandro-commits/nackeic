@@ -1,4 +1,16 @@
 @import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+body {
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
 
 /* ==========================================================================
    NAKEIC - Scroll Invisible Global (Direcciones Horizontal y Vertical)
@@ -60,4 +72,42 @@ body::-webkit-scrollbar {
   display: none !important;
   width: 0 !important;
   height: 0 !important;
+}
+
+@keyframes nakeicFloatUp {
+  0% {
+    transform: translateY(10px) scale(0.85);
+    opacity: 0;
+  }
+  20% {
+    opacity: 1;
+    transform: translateY(0px) scale(1.1);
+  }
+  100% {
+    transform: translateY(-90px) scale(0.95);
+    opacity: 0;
+  }
+}
+
+@keyframes nakeicComboPop {
+  0% {
+    transform: scale(0.82);
+    opacity: 0;
+  }
+  55% {
+    transform: scale(1.06);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
+.animate-nakeic-float {
+  animation: nakeicFloatUp 1.35s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.animate-nakeic-combo {
+  animation: nakeicComboPop 0.28s cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }

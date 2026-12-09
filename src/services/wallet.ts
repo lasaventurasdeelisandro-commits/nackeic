@@ -551,4 +551,144 @@ export class WalletService {
     this.persist();
     return { success: true, payout, wallet };
   }
+
+  /**
+   * Server-authoritative engagement reward (Daily Check-in Streak / Daily Mission completion).
+   * Prevents duplicate rewards for the same referenceId.
+   */
+  grantEngagementReward(params: {
+    userId: string;
+    coins: number;
+    description: string;
+    referenceId: string;
+  }): { success: boolean; wallet: WalletAccount; transaction?: WalletTransaction; error?: string } {
+    const coins = Math.floor(Number(params.coins));
+    const wallet = this.getOrCreateWallet(params.userId);
+    if (!Number.isFinite(coins) || coins <= 0) {
+      return { success: false, wallet, error: 'Cantidad de recompensa inválida.' };
+    }
+
+    if (this.transactions.some((t) => t.userId === params.userId && t.referenceId === params.referenceId && t.status === 'completed')) {
+      return { success: false, wallet, error: 'Esta recompensa ya fue acreditada.' };
+    }
+
+    const now = Date.now();
+    wallet.coinsBalance += coins;
+    wallet.updatedAt = now;
+
+    const tx: WalletTransaction = {
+      id: `wtx_eng_${now}_${crypto.randomBytes(4).toString('hex')}`,
+      userId: params.userId,
+      type: 'bonus',
+      amountCoins: coins,
+      amountDiamonds: 0,
+      amountCents: 0,
+      feeCents: 0,
+      currency: 'USD',
+      balanceAfterCoins: wallet.coinsBalance,
+      referenceId: params.referenceId,
+      status: 'completed',
+      description: params.description,
+      signatureVerified: true,
+      metadata: { source: 'pulso_diario' },
+      createdAt: now
+    };
+    this.transactions.unshift(tx);
+    this.persist();
+    return { success: true, wallet, transaction: tx };
+  }
+
+  /**
+   * Atomically debits sponsor's NAKEIC Coins to fund a LIVE Coin Drop Chest ("Cofre Sorpresa").
+   */
+  debitCoinsForLiveDrop(params: {
+    userId: string;
+    totalCoins: number;
+    dropId: string;
+    roomId: string;
+  }): { success: boolean; wallet: WalletAccount; transaction?: WalletTransaction; error?: string; code?: string } {
+    const totalCoins = Math.floor(Number(params.totalCoins));
+    const wallet = this.getOrCreateWallet(params.userId);
+    if (!Number.isFinite(totalCoins) || totalCoins < 10 || totalCoins > 50000) {
+      return { success: false, wallet, code: 'INVALID_AMOUNT', error: 'El cofre debe contener entre 10 y 50,000 NAKEIC Coins.' };
+    }
+    if (wallet.coinsBalance < totalCoins) {
+      return {
+        success: false,
+        wallet,
+        code: 'INSUFFICIENT_BALANCE',
+        error: `Saldo insuficiente (${wallet.coinsBalance} NAKEIC Coins disponibles, necesitas ${totalCoins}).`
+      };
+    }
+
+    const now = Date.now();
+    wallet.coinsBalance -= totalCoins;
+    wallet.updatedAt = now;
+
+    const tx: WalletTransaction = {
+      id: `wtx_drop_out_${now}_${crypto.randomBytes(4).toString('hex')}`,
+      userId: params.userId,
+      type: 'gift_sent',
+      amountCoins: -totalCoins,
+      amountDiamonds: 0,
+      amountCents: 0,
+      feeCents: 0,
+      currency: 'USD',
+      balanceAfterCoins: wallet.coinsBalance,
+      referenceId: params.dropId,
+      status: 'completed',
+      description: `Cofre Sorpresa lanzado en NAKEIC LIVE (${totalCoins} Coins)`,
+      signatureVerified: true,
+      metadata: { roomId: params.roomId, dropId: params.dropId, kind: 'live_coin_drop' },
+      createdAt: now
+    };
+    this.transactions.unshift(tx);
+    this.persist();
+    return { success: true, wallet, transaction: tx };
+  }
+
+  /**
+   * Credits a viewer's Coin share won from an active LIVE Coin Drop Chest.
+   */
+  creditCoinsFromLiveDrop(params: {
+    userId: string;
+    coins: number;
+    dropId: string;
+    roomId: string;
+  }): { success: boolean; wallet: WalletAccount; transaction?: WalletTransaction; error?: string } {
+    const coins = Math.floor(Number(params.coins));
+    const wallet = this.getOrCreateWallet(params.userId);
+    if (!Number.isFinite(coins) || coins <= 0) {
+      return { success: false, wallet, error: 'Monto inválido de cofre.' };
+    }
+    const dedupRef = `${params.dropId}:${params.userId}`;
+    if (this.transactions.some((t) => t.userId === params.userId && t.referenceId === dedupRef)) {
+      return { success: false, wallet, error: 'Ya reclamaste tu parte de este Cofre Sorpresa.' };
+    }
+
+    const now = Date.now();
+    wallet.coinsBalance += coins;
+    wallet.updatedAt = now;
+
+    const tx: WalletTransaction = {
+      id: `wtx_drop_in_${now}_${crypto.randomBytes(4).toString('hex')}`,
+      userId: params.userId,
+      type: 'bonus',
+      amountCoins: coins,
+      amountDiamonds: 0,
+      amountCents: 0,
+      feeCents: 0,
+      currency: 'USD',
+      balanceAfterCoins: wallet.coinsBalance,
+      referenceId: dedupRef,
+      status: 'completed',
+      description: `Cofre Sorpresa NAKEIC LIVE (+${coins} Coins)`,
+      signatureVerified: true,
+      metadata: { roomId: params.roomId, dropId: params.dropId, kind: 'live_coin_drop_win' },
+      createdAt: now
+    };
+    this.transactions.unshift(tx);
+    this.persist();
+    return { success: true, wallet, transaction: tx };
+  }
 }

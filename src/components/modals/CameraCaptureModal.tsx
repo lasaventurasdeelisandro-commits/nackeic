@@ -181,20 +181,6 @@ export const CameraCaptureModal: React.FC = () => {
     e.target.value = '';
   };
 
-  // Sample quick capture fallback
-  const handleSampleCapture = () => {
-    playShutterSound();
-    const samplePhotos = [
-      'https://images.unsplash.com/photo-1511707171634-5f897ff02aa9?w=800&auto=format&fit=crop&q=80',
-      'https://images.unsplash.com/photo-1517694712202-14dd9538aa97?w=800&auto=format&fit=crop&q=80',
-      'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=800&auto=format&fit=crop&q=80',
-      'https://images.unsplash.com/photo-1507238691740-187a5b1d37b8?w=800&auto=format&fit=crop&q=80'
-    ];
-    const picked = samplePhotos[Math.floor(Math.random() * samplePhotos.length)];
-    setCapturedPhotoUrl(picked);
-    stopMediaStream();
-  };
-
   const handleClose = () => {
     stopMediaStream();
     setCapturedPhotoUrl(null);
@@ -367,14 +353,6 @@ export const CameraCaptureModal: React.FC = () => {
                   >
                     <ImageIcon className="w-4 h-4 text-cyan-400" />
                     <span>Seleccionar de Galería</span>
-                  </button>
-
-                  {/* Button 3: Instant Snapshot Simulation */}
-                  <button
-                    onClick={handleSampleCapture}
-                    className="w-full py-2 text-[11px] text-slate-400 hover:text-white cursor-pointer"
-                  >
-                    Capturar toma de prueba rápida
                   </button>
                 </div>
               </div>

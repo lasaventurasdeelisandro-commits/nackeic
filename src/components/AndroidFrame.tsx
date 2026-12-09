@@ -9,17 +9,22 @@ interface AndroidFrameProps {
   showBack?: boolean;
 }
 
+const detectMobileFrame = (): boolean => {
+  if (typeof window === 'undefined') return false;
+  const isStandalone =
+    window.matchMedia?.('(display-mode: standalone)')?.matches ||
+    (window.navigator as unknown as { standalone?: boolean }).standalone === true;
+  return window.innerWidth < 640 || isStandalone;
+};
+
 export const AndroidFrame: React.FC<AndroidFrameProps> = ({ children, onBack, showBack }) => {
   const { theme, isOffline, activeConversationId, setActiveConversationId, viewingStatus, setViewingStatus } = useApp();
   const [time, setTime] = useState<string>('09:41');
-  const [isMobileScreen, setIsMobileScreen] = useState<boolean>(false);
+  const [isMobileScreen, setIsMobileScreen] = useState<boolean>(detectMobileFrame);
 
   useEffect(() => {
     const checkMobile = () => {
-      const isStandalone =
-        window.matchMedia('(display-mode: standalone)').matches ||
-        (window.navigator as unknown as { standalone?: boolean }).standalone === true;
-      setIsMobileScreen(window.innerWidth < 640 || isStandalone);
+      setIsMobileScreen(detectMobileFrame());
     };
 
     checkMobile();
@@ -47,7 +52,7 @@ export const AndroidFrame: React.FC<AndroidFrameProps> = ({ children, onBack, sh
   if (isMobileScreen) {
     return (
       <div
-        className="w-full h-[100dvh] flex flex-col overflow-hidden relative select-none"
+        className="w-full h-full min-h-[100dvh] flex flex-col overflow-hidden relative select-none"
         style={{ backgroundColor: bgColor }}
       >
         {/* Native Android Status Bar */}
@@ -97,7 +102,7 @@ export const AndroidFrame: React.FC<AndroidFrameProps> = ({ children, onBack, sh
     );
   }
 
-  // Desktop Simulator Frame
+  // Desktop Mobile Frame
   return (
     <div className="relative mx-auto flex items-center justify-center p-2 sm:p-4 select-none">
       {/* Outer Phone Shell */}

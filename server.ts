@@ -15,6 +15,20 @@ import {
   WalletPersistenceState,
   NAKEIC_LIVE_GIFTS
 } from './src/services/wallet.ts';
+import {
+  EngagementService,
+  EngagementProfile,
+  EngagementMissionKey
+} from './src/services/engagement.ts';
+import {
+  dispatchRealOtp,
+  getOtpProviderStatus,
+  maskPhoneNumber,
+  normalizePhoneToE164,
+  OtpDeliveryProvider,
+  verifyTwilioVerifyCode
+} from './src/services/otpDelivery.ts';
+import { verifyFirebaseIdToken } from './src/services/firebaseAuthVerify.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -93,7 +107,9 @@ interface UserPrivacySettingsRecord {
 
 interface UserRecord {
   id: string;
+  firebaseUid?: string;
   phoneNumber: string;
+  email?: string;
   displayName: string;
   username: string;
   bio: string;
@@ -293,6 +309,15 @@ interface LiveModerationLogRecord {
   createdAt: number;
 }
 
+interface E2eeKeyBundleRecord {
+  userId: string;
+  algorithm: string;
+  identityPublicKey: string;
+  signedPreKey?: string;
+  safetyFingerprint: string;
+  updatedAt: number;
+}
+
 interface DatabaseSchema {
   users: Record<string, UserRecord>;
   conversations: Record<string, ConversationRecord>;
@@ -307,254 +332,58 @@ interface DatabaseSchema {
   battleHistory?: BattleHistoryRecord[];
   liveModerators?: Record<string, string[]>; // hostId -> moderatorUserIds[]
   liveModerationLogs?: LiveModerationLogRecord[];
+  e2eeBundles?: Record<string, E2eeKeyBundleRecord>;
+  engagement?: Record<string, EngagementProfile>;
 }
 
-// Initial seed data if db does not exist
-const defaultSeedUsers: Record<string, UserRecord> = {
-  'user_ana': {
-    id: 'user_ana',
-    phoneNumber: '+52 55 1234 5678',
-    displayName: 'Ana Morales',
-    username: 'anamorales',
-    bio: 'Ingeniera de Criptografía 🔐 · NAKEIC Dev',
-    avatarUrl: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=300&auto=format&fit=crop&q=80',
-    isOnline: true,
-    lastSeen: Date.now(),
-    createdAt: Date.now() - 10000000
-  },
-  'user_carlos': {
-    id: 'user_carlos',
-    phoneNumber: '+34 612 345 678',
-    displayName: 'Carlos Silva',
-    username: 'csilva_ops',
-    bio: 'WebRTC & Audio Pipelines · Conectando al mundo',
-    avatarUrl: 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=300&auto=format&fit=crop&q=80',
-    isOnline: true,
-    lastSeen: Date.now(),
-    createdAt: Date.now() - 10000000
-  },
-  'user_elena': {
-    id: 'user_elena',
-    phoneNumber: '+1 415 892 1100',
-    displayName: 'Elena Rostova',
-    username: 'erostova',
-    bio: 'Diseño UX/UI Nativo Android Material 3 ✨',
-    avatarUrl: 'https://images.unsplash.com/photo-1517841905240-472988babdf9?w=300&auto=format&fit=crop&q=80',
-    isOnline: false,
-    lastSeen: Date.now() - 3600000,
-    createdAt: Date.now() - 10000000
-  },
-  'user_me': {
-    id: 'user_me',
-    phoneNumber: '+52 55 8923 4410',
-    displayName: 'Alex Valenzuela',
-    username: 'alexv_nakeic',
-    bio: 'Conectado con NAKEIC 🚀',
-    avatarUrl: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=300&auto=format&fit=crop&q=80',
-    isOnline: true,
-    lastSeen: Date.now(),
-    createdAt: Date.now() - 10000000
-  }
+// Production base rooms only (no simulated users, bots, or fake statuses)
+const LEGACY_SEED_USER_IDS = new Set(['user_ana', 'user_carlos', 'user_elena', 'user_me']);
+const LEGACY_SEED_CONV_IDS = new Set(['conv_saved_messages', 'conv_business_store', 'conv_telegram_channel', 'conv_ana_carlos']);
+const LEGACY_SEED_STATUS_IDS = new Set(['st_1', 'st_2']);
+
+const defaultCommunityGroup: ConversationRecord = {
+  id: 'conv_group_general',
+  type: 'group',
+  title: 'Comunidad NAKEIC Global 🌐',
+  avatarUrl: '/nakeic_logo.jpg',
+  participantIds: [],
+  unreadCounts: {},
+  lastMessageText: 'Comunidad oficial de NAKEIC. Conecta con usuarios reales de todo el mundo.',
+  lastMessageTime: Date.now(),
+  isPinned: false,
+  createdAt: Date.now()
 };
 
-const defaultSeedConversations: Record<string, ConversationRecord> = {
-  'conv_saved_messages': {
-    id: 'conv_saved_messages',
-    type: 'direct',
-    title: 'Mensajes Guardados (Nube)',
-    avatarUrl: 'https://images.unsplash.com/photo-1534972195531-a756b1126f25?w=200&auto=format&fit=crop&q=80',
-    participantIds: ['user_me'],
-    unreadCounts: {},
-    lastMessageText: 'Enlace del repositorio y documentación de cifrado: https://github.com/nakeic/android-native-app',
-    lastMessageTime: Date.now() - 7200000,
-    isPinned: true,
-    isSavedMessages: true,
-    createdAt: Date.now() - 10000000
-  },
-  'conv_business_store': {
-    id: 'conv_business_store',
-    type: 'direct',
-    title: 'NAKEIC Store Oficial',
-    avatarUrl: 'https://images.unsplash.com/photo-1472851294608-062f824d29cc?w=200&auto=format&fit=crop&q=80',
-    participantIds: ['user_me', 'business_store'],
-    unreadCounts: { user_me: 1 },
-    lastMessageText: '🌟 Producto Destacado: NAKEIC Titan Security Phone ($799 USD)',
-    lastMessageTime: Date.now() - 10800000,
-    isPinned: true,
-    isBusiness: true,
-    label: 'vip',
-    createdAt: Date.now() - 10000000
-  },
-  'conv_telegram_channel': {
-    id: 'conv_telegram_channel',
-    type: 'group',
-    title: 'NAKEIC Oficial 📢',
-    avatarUrl: 'https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?w=200&auto=format&fit=crop&q=80',
-    participantIds: ['user_me', 'user_ana', 'user_carlos'],
-    unreadCounts: {},
-    lastMessageText: '🚀 Actualización NAKEIC v2.6.0 ya disponible con WhatsApp Business y Telegram',
-    lastMessageTime: Date.now() - 3600000,
-    isPinned: false,
-    isChannel: true,
-    channelSubscribers: 14820,
-    createdAt: Date.now() - 10000000
-  },
-  'conv_ana_carlos': {
-    id: 'conv_ana_carlos',
-    type: 'direct',
-    title: 'Ana Morales',
-    avatarUrl: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=300&auto=format&fit=crop&q=80',
-    participantIds: ['user_me', 'user_ana', 'user_carlos'],
-    unreadCounts: {},
-    lastMessageText: '¡Bienvenido a NAKEIC! Ya estamos conectados en tiempo real.',
-    lastMessageTime: Date.now() - 120000,
-    isPinned: true,
-    createdAt: Date.now() - 1000000
-  },
-  'conv_group_general': {
-    id: 'conv_group_general',
-    type: 'group',
-    title: 'Comunidad NAKEIC Global 🌐',
-    avatarUrl: 'https://images.unsplash.com/photo-1522071820081-009f0129c71c?w=300&auto=format&fit=crop&q=80',
-    participantIds: ['user_me', 'user_ana', 'user_carlos', 'user_elena'],
-    unreadCounts: {},
-    lastMessageText: 'Bienvenidos al grupo global de NAKEIC. Comunicaciones masivas activas.',
-    lastMessageTime: Date.now() - 60000,
-    isPinned: false,
-    createdAt: Date.now() - 2000000
+function ensurePersonalSavedChat(user: UserRecord, database: DatabaseSchema) {
+  const savedConvId = `conv_saved_${user.id}`;
+  if (!database.conversations[savedConvId]) {
+    database.conversations[savedConvId] = {
+      id: savedConvId,
+      type: 'direct',
+      title: 'Mensajes Guardados (Nube)',
+      avatarUrl: user.avatarUrl || '/nakeic_logo.jpg',
+      participantIds: [user.id],
+      unreadCounts: {},
+      lastMessageText: 'Tu nube personal cifrada en NAKEIC.',
+      lastMessageTime: Date.now(),
+      isPinned: true,
+      isSavedMessages: true,
+      createdAt: Date.now()
+    };
   }
-};
+}
 
-const defaultSeedMessages: Record<string, MessageRecord[]> = {
-  'conv_saved_messages': [
-    {
-      id: 'sm1',
-      conversationId: 'conv_saved_messages',
-      senderId: 'user_me',
-      senderName: 'Tú (Mensajes Guardados)',
-      senderAvatar: 'https://images.unsplash.com/photo-1534972195531-a756b1126f25?w=200&auto=format&fit=crop&q=80',
-      text: '📌 Nota personal: Presentación de arquitectura NAKEIC vs WhatsApp/Telegram a las 4:00 PM.',
-      type: 'text',
-      status: 'read',
-      timestamp: Date.now() - 18000000,
-      isPinned: true
-    },
-    {
-      id: 'sm2',
-      conversationId: 'conv_saved_messages',
-      senderId: 'user_me',
-      senderName: 'Tú (Mensajes Guardados)',
-      senderAvatar: 'https://images.unsplash.com/photo-1534972195531-a756b1126f25?w=200&auto=format&fit=crop&q=80',
-      text: 'Enlace del repositorio y documentación de cifrado: https://github.com/nakeic/android-native-app',
-      type: 'text',
-      status: 'read',
-      timestamp: Date.now() - 7200000
+function ensureUserInCommunityAndSaved(user: UserRecord, database: DatabaseSchema): boolean {
+  let joinedCommunity = false;
+  if (database.conversations['conv_group_general']) {
+    if (!database.conversations['conv_group_general'].participantIds.includes(user.id)) {
+      database.conversations['conv_group_general'].participantIds.push(user.id);
+      joinedCommunity = true;
     }
-  ],
-  'conv_business_store': [
-    {
-      id: 'bs1',
-      conversationId: 'conv_business_store',
-      senderId: 'business_store',
-      senderName: 'NAKEIC Store Oficial',
-      senderAvatar: 'https://images.unsplash.com/photo-1472851294608-062f824d29cc?w=200&auto=format&fit=crop&q=80',
-      text: '¡Hola Alex! Bienvenido a la tienda oficial de NAKEIC. Aquí puedes explorar terminales de seguridad, accesorios y servicios exclusivos con soporte 24/7.',
-      type: 'text',
-      status: 'read',
-      timestamp: Date.now() - 21600000
-    },
-    {
-      id: 'bs2',
-      conversationId: 'conv_business_store',
-      senderId: 'business_store',
-      senderName: 'NAKEIC Store Oficial',
-      senderAvatar: 'https://images.unsplash.com/photo-1472851294608-062f824d29cc?w=200&auto=format&fit=crop&q=80',
-      text: '🌟 Producto Destacado del Catálogo:',
-      type: 'text',
-      status: 'read',
-      timestamp: Date.now() - 10800000,
-      productCard: {
-        id: 'prod_1',
-        title: 'NAKEIC Titan Security Phone',
-        price: '$799 USD',
-        description: 'Smartphone con chip de seguridad dedicado, OS sin rastreo y cifrado en hardware.',
-        imageUrl: 'https://images.unsplash.com/photo-1511707171634-5f897ff02aa9?w=500&auto=format&fit=crop&q=80'
-      }
-    }
-  ],
-  'conv_telegram_channel': [
-    {
-      id: 'tc1',
-      conversationId: 'conv_telegram_channel',
-      senderId: 'channel_bot',
-      senderName: 'NAKEIC Oficial 📢',
-      senderAvatar: 'https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?w=200&auto=format&fit=crop&q=80',
-      text: '🚀 Actualización NAKEIC v2.6.0 ya disponible:\n\n• Nuevas Carpetas de Chats estilo Telegram\n• Hub Empresarial & Catálogo WhatsApp Business\n• Mensajes Guardados en Nube Personal\n• Respuestas Rápidas con atajo /\n• Envío Silencioso y Programado',
-      type: 'text',
-      status: 'read',
-      timestamp: Date.now() - 3600000,
-      viewsCount: 14820
-    }
-  ],
-  'conv_ana_carlos': [
-    {
-      id: 'msg_1',
-      conversationId: 'conv_ana_carlos',
-      senderId: 'user_ana',
-      senderName: 'Ana Morales',
-      senderAvatar: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=300&auto=format&fit=crop&q=80',
-      text: '¡Hola! Todos los mensajes y llamadas ahora viajan por la infraestructura real de NAKEIC con cifrado E2EE.',
-      type: 'text',
-      status: 'read',
-      timestamp: Date.now() - 300000
-    },
-    {
-      id: 'msg_2',
-      conversationId: 'conv_ana_carlos',
-      senderId: 'user_carlos',
-      senderName: 'Carlos Silva',
-      senderAvatar: 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=300&auto=format&fit=crop&q=80',
-      text: '¡Excelente! Podemos probar videollamadas WebRTC de alta definición y enviar notas de voz reales.',
-      type: 'text',
-      status: 'read',
-      timestamp: Date.now() - 180000
-    }
-  ],
-  'conv_group_general': [
-    {
-      id: 'msg_grp_1',
-      conversationId: 'conv_group_general',
-      senderId: 'user_ana',
-      senderName: 'Ana Morales',
-      senderAvatar: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=300&auto=format&fit=crop&q=80',
-      text: '📢 Bienvenidos al canal masivo de NAKEIC. Cualquier usuario registrado puede comunicarse y llamar en grupo aquí.',
-      type: 'text',
-      status: 'read',
-      timestamp: Date.now() - 600000
-    }
-  ]
-};
-
-const defaultSeedStatuses: StatusRecord[] = [
-  {
-    id: 'st_1',
-    userId: 'user_ana',
-    userName: 'Ana Morales',
-    userAvatar: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=300&auto=format&fit=crop&q=80',
-    textCaption: 'NAKEIC nativo en producción activa 🚀 Cifrado E2EE al 100%',
-    bgHex: '#0077B6',
-    timestamp: Date.now() - 1800000
-  },
-  {
-    id: 'st_2',
-    userId: 'user_carlos',
-    userName: 'Carlos Silva',
-    userAvatar: 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=300&auto=format&fit=crop&q=80',
-    mediaUrl: 'https://images.unsplash.com/photo-1517694712202-14dd9538aa97?w=800&auto=format&fit=crop&q=80',
-    textCaption: 'Probando audio WebRTC Opus en tiempo real',
-    timestamp: Date.now() - 3600000
   }
-];
+  ensurePersonalSavedChat(user, database);
+  return joinedCommunity;
+}
 
 function loadDatabase(): DatabaseSchema {
   let loadedDb: Partial<DatabaseSchema> | null = null;
@@ -567,9 +396,52 @@ function loadDatabase(): DatabaseSchema {
     console.error('Error loading database file, initializing defaults:', err);
   }
 
+  const cleanedUsers: Record<string, UserRecord> = {};
+  if (loadedDb?.users) {
+    for (const [uid, usr] of Object.entries(loadedDb.users)) {
+      if (!LEGACY_SEED_USER_IDS.has(uid)) {
+        cleanedUsers[uid] = usr;
+      }
+    }
+  }
+
+  const cleanedConversations: Record<string, ConversationRecord> = {};
+  if (loadedDb?.conversations) {
+    for (const [cid, conv] of Object.entries(loadedDb.conversations)) {
+      if (!LEGACY_SEED_CONV_IDS.has(cid)) {
+        cleanedConversations[cid] = {
+          ...conv,
+          participantIds: Array.isArray(conv.participantIds)
+            ? conv.participantIds.filter(pid => !LEGACY_SEED_USER_IDS.has(pid))
+            : []
+        };
+      }
+    }
+  }
+  if (!cleanedConversations['conv_group_general']) {
+    cleanedConversations['conv_group_general'] = { ...defaultCommunityGroup };
+  }
+
+  const cleanedMessages: Record<string, MessageRecord[]> = {};
+  if (loadedDb?.messages) {
+    for (const [cid, list] of Object.entries(loadedDb.messages)) {
+      if (!LEGACY_SEED_CONV_IDS.has(cid) && Array.isArray(list)) {
+        const realMsgs = list.filter(m => !LEGACY_SEED_USER_IDS.has(m.senderId));
+        if (realMsgs.length > 0) {
+          cleanedMessages[cid] = realMsgs;
+        }
+      }
+    }
+  }
+
+  const cleanedStatuses: StatusRecord[] = Array.isArray(loadedDb?.statuses)
+    ? loadedDb.statuses.filter(s => !LEGACY_SEED_STATUS_IDS.has(s.id) && !LEGACY_SEED_USER_IDS.has(s.userId))
+    : [];
+
   const cleanedSessions: Record<string, SessionRecord[]> = {};
   if (loadedDb?.sessions) {
     for (const [uid, sessList] of Object.entries(loadedDb.sessions)) {
+      if (LEGACY_SEED_USER_IDS.has(uid)) continue;
       // Purge any legacy or unauthenticated demo/seed sessions
       const validList = sessList.filter(s => !s.token.includes('seed') && !s.token.includes('demo'));
       if (validList.length > 0) {
@@ -578,20 +450,36 @@ function loadDatabase(): DatabaseSchema {
     }
   }
 
+  const rawWalletState = loadedDb?.walletState || { wallets: {}, transactions: [], payouts: [] };
+  const cleanedWallets: typeof rawWalletState.wallets = {};
+  if (rawWalletState.wallets) {
+    for (const [wid, w] of Object.entries(rawWalletState.wallets)) {
+      if (!LEGACY_SEED_USER_IDS.has(wid)) {
+        cleanedWallets[wid] = w;
+      }
+    }
+  }
+
   const mergedDb: DatabaseSchema = {
-    users: { ...defaultSeedUsers, ...(loadedDb?.users || {}) },
-    conversations: { ...defaultSeedConversations, ...(loadedDb?.conversations || {}) },
-    messages: { ...defaultSeedMessages, ...(loadedDb?.messages || {}) },
-    statuses: loadedDb?.statuses && loadedDb.statuses.length > 0 ? loadedDb.statuses : defaultSeedStatuses,
+    users: cleanedUsers,
+    conversations: cleanedConversations,
+    messages: cleanedMessages,
+    statuses: cleanedStatuses,
     sessions: cleanedSessions,
     quickReplies: loadedDb?.quickReplies || {},
     businessCatalogs: loadedDb?.businessCatalogs || {},
-    walletState: loadedDb?.walletState || { wallets: {}, transactions: [], payouts: [] },
+    walletState: {
+      wallets: cleanedWallets,
+      transactions: rawWalletState.transactions || [],
+      payouts: rawWalletState.payouts || []
+    },
     reports: loadedDb?.reports || [],
     liveHistory: loadedDb?.liveHistory || [],
     battleHistory: loadedDb?.battleHistory || [],
     liveModerators: loadedDb?.liveModerators || {},
-    liveModerationLogs: loadedDb?.liveModerationLogs || []
+    liveModerationLogs: loadedDb?.liveModerationLogs || [],
+    e2eeBundles: loadedDb?.e2eeBundles || {},
+    engagement: loadedDb?.engagement || {}
   };
 
   saveDatabase(mergedDb);
@@ -599,6 +487,10 @@ function loadDatabase(): DatabaseSchema {
 }
 
 function saveDatabase(database: DatabaseSchema) {
+  if (pgHealthyState && process.env.NODE_ENV === 'production') {
+    // En producción con PostgreSQL activo, la persistencia primaria se ejecuta vía NakeicRepository (sin JSON local)
+    return;
+  }
   try {
     fs.writeFileSync(DB_FILE, JSON.stringify(database, null, 2), 'utf-8');
   } catch (err) {
@@ -626,10 +518,17 @@ const walletService = new WalletService({
     });
   }
 });
-// Seed initial starter coins only once for default creators/testers if absent
-walletService.getOrCreateWallet('user_me', 250);
-walletService.getOrCreateWallet('user_ana', 500);
-walletService.getOrCreateWallet('user_carlos', 500);
+
+const engagementService = new EngagementService({
+  initialProfiles: db.engagement,
+  onPersist: (profilesObj, updatedProfile) => {
+    db.engagement = profilesObj;
+    saveDatabase(db);
+    if (updatedProfile) {
+      nakeicRepository.saveUserEngagement(updatedProfile).catch(() => {});
+    }
+  }
+});
 
 function hashPasswordScrypt(password: string, existingSalt?: string): { hash: string; salt: string } {
   const salt = existingSalt || crypto.randomBytes(16).toString('hex');
@@ -689,6 +588,18 @@ function issueUserSession(
   };
   db.sessions[user.id].push(sessionRecord);
   saveDatabase(db);
+  nakeicRepository.saveSession({
+    id: sessionRecord.id,
+    userId: sessionRecord.userId,
+    token: sessionRecord.token,
+    deviceName: sessionRecord.deviceName,
+    platform: sessionRecord.platform,
+    ipAddress: sessionRecord.ip,
+    createdAt: sessionRecord.createdAt,
+    lastActive: sessionRecord.lastActive,
+    expiresAt: sessionRecord.expiresAt,
+    isRevoked: Boolean(sessionRecord.isRevoked)
+  }).catch(() => {});
   return { token, session: sessionRecord };
 }
 
@@ -697,6 +608,23 @@ const connectedClients = new Map<string, Set<WebSocket>>();
 const socketToUser = new Map<WebSocket, string>();
 // Offline messages outbox queue to guarantee zero message loss
 const offlineMessageQueue = new Map<string, MessageRecord[]>();
+
+function serializeConversationForUser(conv: ConversationRecord, viewerUserId: string): ConversationRecord & { otherUserId?: string; otherUserOnline?: boolean } {
+  if (conv.type === 'direct' && !conv.isSavedMessages) {
+    const otherUserId = conv.participantIds.find(pid => pid !== viewerUserId) || conv.participantIds[0];
+    const otherUser = otherUserId ? db.users[otherUserId] : undefined;
+    if (otherUser) {
+      return {
+        ...conv,
+        title: otherUser.displayName,
+        avatarUrl: otherUser.avatarUrl,
+        otherUserId: otherUser.id,
+        otherUserOnline: Boolean(otherUser.isOnline)
+      };
+    }
+  }
+  return conv;
+}
 
 function broadcast(payload: any, recipientIds?: string[]) {
   const json = JSON.stringify(payload);
@@ -718,6 +646,20 @@ function broadcast(payload: any, recipientIds?: string[]) {
         ws.send(json);
       }
     });
+  }
+}
+
+function broadcastPerUser(recipientIds: string[], buildPayload: (userId: string) => any) {
+  for (const rid of recipientIds) {
+    const userSockets = connectedClients.get(rid);
+    if (userSockets && userSockets.size > 0) {
+      const json = JSON.stringify(buildPayload(rid));
+      userSockets.forEach(ws => {
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.send(json);
+        }
+      });
+    }
   }
 }
 
@@ -750,6 +692,8 @@ if (!OTP_SECRET_SALT) {
 
 interface OtpEntry {
   hashedCode: string;
+  preVerifiedHash?: string;
+  provider?: OtpDeliveryProvider | 'internal_qa';
   expiresAt: number;
   attempts: number;
   lastRequestedAt: number;
@@ -765,6 +709,63 @@ const testSmsOutbox = new Map<string, { code: string; sentAt: number }>();
 
 function hashOtpCode(code: string, phoneNumber: string): string {
   return crypto.createHash('sha256').update(`${OTP_SECRET_SALT}:${phoneNumber}:${code}`).digest('hex');
+}
+
+async function verifyOtpProof(params: {
+  cleanPhone: string;
+  rawPhone: string;
+  otpCode: string;
+  consume?: boolean;
+}): Promise<{ ok: true; entry: OtpEntry } | { ok: false; error: string }> {
+  const { cleanPhone, rawPhone, otpCode, consume = true } = params;
+  const entry = otpStore.get(cleanPhone);
+
+  if (!entry) {
+    return { ok: false, error: 'No hay un código OTP activo para este número o ha expirado.' };
+  }
+  if (entry.isUsed) {
+    return { ok: false, error: 'Este código OTP ya fue utilizado. Solicite uno nuevo.' };
+  }
+  if (Date.now() > entry.expiresAt) {
+    otpStore.delete(cleanPhone);
+    return { ok: false, error: 'El código OTP ha expirado. Solicite uno nuevo.' };
+  }
+  if (entry.attempts >= 3) {
+    otpStore.delete(cleanPhone);
+    return { ok: false, error: 'Demasiados intentos fallidos. Código invalidado por seguridad.' };
+  }
+
+  const trimmedCode = String(otpCode || '').trim();
+  let isMatch = false;
+
+  if (entry.provider === 'twilio_verify' && !entry.preVerifiedHash) {
+    isMatch = await verifyTwilioVerifyCode(rawPhone, trimmedCode);
+    if (isMatch && !consume) {
+      entry.preVerifiedHash = hashOtpCode(trimmedCode, cleanPhone);
+    }
+  } else {
+    const expectedHash = entry.preVerifiedHash || entry.hashedCode;
+    const candidateHash = hashOtpCode(trimmedCode, cleanPhone);
+    if (candidateHash.length === expectedHash.length) {
+      isMatch = crypto.timingSafeEqual(
+        Buffer.from(candidateHash, 'utf-8'),
+        Buffer.from(expectedHash, 'utf-8')
+      );
+    }
+  }
+
+  if (!isMatch) {
+    entry.attempts++;
+    return { ok: false, error: 'Código de verificación incorrecto.' };
+  }
+
+  if (consume) {
+    entry.isUsed = true;
+    otpStore.delete(cleanPhone);
+    testSmsOutbox.delete(cleanPhone);
+  }
+
+  return { ok: true, entry };
 }
 
 function generateSecureToken(): string {
@@ -1063,10 +1064,11 @@ wss.on('connection', (ws: WebSocket) => {
           }
           connectedClients.get(authUserId)!.add(ws);
 
-          // Update user status to online
+          // Update user status to online and ensure community/cloud chats exist
           if (db.users[authUserId]) {
             db.users[authUserId].isOnline = true;
             db.users[authUserId].lastSeen = Date.now();
+            ensureUserInCommunityAndSaved(db.users[authUserId], db);
             saveDatabase(db);
           }
 
@@ -1076,13 +1078,15 @@ wss.on('connection', (ws: WebSocket) => {
             data: { userId: authUserId, isOnline: true, lastSeen: Date.now() }
           });
 
-          // Send initial state snapshot
+          // Send initial state snapshot (sanitized users & personalized conversations)
           ws.send(JSON.stringify({
             type: 'auth:ack',
             data: {
               userId: authUserId,
-              users: Object.values(db.users),
-              conversations: Object.values(db.conversations).filter(c => c.participantIds.includes(authUserId)),
+              users: Object.values(db.users).map(sanitizeUser),
+              conversations: Object.values(db.conversations)
+                .filter(c => c.participantIds.includes(authUserId) || c.isChannel)
+                .map(c => serializeConversationForUser(c, authUserId)),
               statuses: db.statuses
             }
           }));
@@ -1275,16 +1279,25 @@ wss.on('connection', (ws: WebSocket) => {
 
           saveDatabase(db);
 
-          // Broadcast message to all conversation participants in real-time
-          broadcast({
-            type: 'chat:new_message',
-            data: { message: newMsg, conversation }
-          }, activeRecipients.length > 0 ? activeRecipients : undefined);
+          // Broadcast message to all conversation participants in real-time (personalized per viewer for direct chats)
+          if (activeRecipients.length > 0) {
+            broadcastPerUser(activeRecipients, (pid) => ({
+              type: 'chat:new_message',
+              data: { message: newMsg, conversation: serializeConversationForUser(conversation!, pid) }
+            }));
+          } else {
+            broadcast({
+              type: 'chat:new_message',
+              data: { message: newMsg, conversation }
+            });
+          }
 
           // Trigger bot response if slash command
           if (newMsg.text && newMsg.text.startsWith('/')) {
             handleBotCommand(conversationId, newMsg.text, senderId);
           }
+
+          engagementService.recordActionProgress(effectiveSenderId, 'send_messages', 1);
           break;
         }
 
@@ -1952,6 +1965,40 @@ interface LiveBattleServer {
   timer?: NodeJS.Timeout;
 }
 
+interface LivePollOptionServer {
+  id: string;
+  text: string;
+  votes: number;
+  voterIds: Set<string>;
+}
+
+interface LivePollServer {
+  id: string;
+  roomId: string;
+  hostId: string;
+  question: string;
+  options: LivePollOptionServer[];
+  status: 'active' | 'closed';
+  createdAt: number;
+  closesAt: number;
+  timer?: NodeJS.Timeout;
+}
+
+interface LiveCoinDropServer {
+  id: string;
+  roomId: string;
+  sponsorUserId: string;
+  sponsorName: string;
+  totalCoins: number;
+  remainingCoins: number;
+  totalSlots: number;
+  claimedBy: Map<string, number>;
+  status: 'active' | 'claimed_all' | 'expired';
+  createdAt: number;
+  expiresAt: number;
+  timer?: NodeJS.Timeout;
+}
+
 interface LiveStreamRoomServer {
   id: string;
   hostId: string;
@@ -1975,6 +2022,12 @@ interface LiveStreamRoomServer {
   giftsCount: number;
   earnedCoins: number;
   followersCount: number;
+  hypeScore: number;
+  hypeGoal: number;
+  hypeLevel: number;
+  giftComboMap: Map<string, { giftId: string; count: number; lastAt: number }>;
+  activePoll?: LivePollServer | null;
+  activeDrop?: LiveCoinDropServer | null;
   isAudioMuted: boolean;
   isVideoPaused: boolean;
   pinnedComment?: { id: string; userName: string; text: string } | null;
@@ -2065,6 +2118,62 @@ function serializeBattle(b: LiveBattleServer) {
   };
 }
 
+const HYPE_GOALS = [100, 250, 500, 1000, 2500, 5000, 10000];
+
+function bumpRoomHype(room: LiveStreamRoomServer, delta: number): { hypeScore: number; hypeGoal: number; hypeLevel: number; leveledUp: boolean } {
+  const prevLevel = room.hypeLevel;
+  room.hypeScore += Math.max(0, Math.floor(delta));
+  while (room.hypeScore >= room.hypeGoal && room.hypeLevel < 20) {
+    room.hypeLevel += 1;
+    const goalIdx = Math.min(room.hypeLevel - 1, HYPE_GOALS.length - 1);
+    room.hypeGoal = HYPE_GOALS[goalIdx] + Math.max(0, room.hypeLevel - HYPE_GOALS.length) * 5000;
+  }
+  return {
+    hypeScore: room.hypeScore,
+    hypeGoal: room.hypeGoal,
+    hypeLevel: room.hypeLevel,
+    leveledUp: room.hypeLevel > prevLevel
+  };
+}
+
+function serializeLivePoll(poll?: LivePollServer | null) {
+  if (!poll) return null;
+  const totalVotes = poll.options.reduce((sum, o) => sum + o.votes, 0);
+  return {
+    id: poll.id,
+    roomId: poll.roomId,
+    hostId: poll.hostId,
+    question: poll.question,
+    status: poll.status,
+    totalVotes,
+    createdAt: poll.createdAt,
+    closesAt: poll.closesAt,
+    options: poll.options.map((o) => ({
+      id: o.id,
+      text: o.text,
+      votes: o.votes
+    }))
+  };
+}
+
+function serializeLiveCoinDrop(drop?: LiveCoinDropServer | null) {
+  if (!drop) return null;
+  return {
+    id: drop.id,
+    roomId: drop.roomId,
+    sponsorUserId: drop.sponsorUserId,
+    sponsorName: drop.sponsorName,
+    totalCoins: drop.totalCoins,
+    remainingCoins: drop.remainingCoins,
+    totalSlots: drop.totalSlots,
+    claimedCount: drop.claimedBy.size,
+    claimedUserIds: Array.from(drop.claimedBy.keys()),
+    status: drop.status,
+    createdAt: drop.createdAt,
+    expiresAt: drop.expiresAt
+  };
+}
+
 function serializeLiveRoomSummary(room: LiveStreamRoomServer, includeFrame: boolean = true) {
   const activeBattle = room.activeBattleId ? liveBattles.get(room.activeBattleId) : undefined;
   return {
@@ -2089,6 +2198,11 @@ function serializeLiveRoomSummary(room: LiveStreamRoomServer, includeFrame: bool
     giftsCount: room.giftsCount,
     earnedCoins: room.earnedCoins,
     followersCount: room.followersCount,
+    hypeScore: room.hypeScore,
+    hypeGoal: room.hypeGoal,
+    hypeLevel: room.hypeLevel,
+    activePoll: serializeLivePoll(room.activePoll),
+    activeDrop: serializeLiveCoinDrop(room.activeDrop),
     isAudioMuted: room.isAudioMuted,
     isVideoPaused: room.isVideoPaused,
     pinnedComment: room.pinnedComment || null,
@@ -2197,6 +2311,8 @@ function endLiveRoom(roomId: string, reason: string = 'ended_by_host') {
   if (room.activeBattleId) {
     finishLiveBattle(room.activeBattleId, room.hostId);
   }
+  if (room.activePoll?.timer) clearTimeout(room.activePoll.timer);
+  if (room.activeDrop?.timer) clearTimeout(room.activeDrop.timer);
 
   const endedAt = Date.now();
   const durationSeconds = Math.max(1, Math.floor((endedAt - room.startedAt) / 1000));
@@ -2368,6 +2484,12 @@ wssLive.on('connection', (ws: WebSocket) => {
             giftsCount: 0,
             earnedCoins: 0,
             followersCount: followersSet.size,
+            hypeScore: 0,
+            hypeGoal: 100,
+            hypeLevel: 1,
+            giftComboMap: new Map(),
+            activePoll: null,
+            activeDrop: null,
             isAudioMuted: false,
             isVideoPaused: false,
             pinnedComment: null,
@@ -2409,21 +2531,32 @@ wssLive.on('connection', (ws: WebSocket) => {
           }));
           broadcastLiveRoomsList();
 
-          if (followersSet.size > 0) {
+          // Notify ALL connected authenticated users immediately so anyone can discover and watch right away
+          const targetNotifyIds = Array.from(connectedClients.keys()).filter(uid => {
+            if (uid === verifiedHostId) return false;
+            const u = db.users[uid];
+            if (u?.blockedUserIds?.includes(verifiedHostId)) return false;
+            return true;
+          });
+          if (targetNotifyIds.length > 0) {
             broadcast({
               type: 'live:creator_went_live',
               data: {
                 roomId,
+                creatorId: verifiedHostId,
                 hostId: verifiedHostId,
+                creatorName: verifiedHostName,
                 hostName: verifiedHostName,
+                hostUsername: verifiedHostUsername,
                 hostAvatar: verifiedHostAvatar,
                 title: room.title,
                 category: room.category
               }
-            }, Array.from(followersSet));
+            }, targetNotifyIds);
           }
 
           redisCoordinator.publish('nakeic:live:events', { event: 'room_started', roomId, hostId: verifiedHostId }).catch(() => {});
+          engagementService.recordActionProgress(verifiedHostId, 'send_gift_or_drop', 1);
           break;
         }
 
@@ -2535,6 +2668,7 @@ wssLive.on('connection', (ws: WebSocket) => {
               likesCount: room.likesCount
             });
           }
+          engagementService.recordActionProgress(resolvedViewerId, 'react_live', 1);
           break;
         }
 
@@ -2581,7 +2715,11 @@ wssLive.on('connection', (ws: WebSocket) => {
           if (!room || liveHostSocket.get(roomId) !== ws || typeof frameData !== 'string') break;
           if (frameData.length > 1500000) break;
 
+          const isFirstFrame = !room.lastFrame;
           room.lastFrame = frameData;
+          if (isFirstFrame) {
+            broadcastLiveRoomsList();
+          }
           const viewers = liveRoomViewers.get(roomId);
           if (viewers && viewers.size > 0) {
             const payload = JSON.stringify({
@@ -2715,19 +2853,26 @@ wssLive.on('connection', (ws: WebSocket) => {
           const room = liveRooms.get(roomId);
           if (!room) break;
 
+          const socketIdentity = liveSocketToUser.get(ws);
+          const effectiveUserId = socketIdentity?.userId || userId || 'viewer';
           room.likesCount += 1;
+          const hypeState = bumpRoomHype(room, 2);
+
           broadcastToLiveRoom(roomId, 'live:reaction', {
             roomId,
-            userId: userId || 'viewer',
-            userName: userName || 'Espectador',
+            userId: effectiveUserId,
+            userName: socketIdentity?.userName || userName || 'Espectador',
             emoji: emoji || '❤️',
-            likesCount: room.likesCount
+            likesCount: room.likesCount,
+            ...hypeState
           });
           broadcastLiveAll('live:room_stats', {
             roomId,
             viewerCount: room.viewerCount,
-            likesCount: room.likesCount
+            likesCount: room.likesCount,
+            hypeLevel: room.hypeLevel
           });
+          engagementService.recordActionProgress(effectiveUserId, 'react_live', 1);
           break;
         }
 
@@ -2770,10 +2915,17 @@ wssLive.on('connection', (ws: WebSocket) => {
             break;
           }
 
+          const now = Date.now();
+          const comboKey = `${senderId}:${result.gift.id}`;
+          const prevCombo = room.giftComboMap.get(comboKey);
+          const comboCount = prevCombo && now - prevCombo.lastAt <= 5500 ? prevCombo.count + 1 : 1;
+          room.giftComboMap.set(comboKey, { giftId: result.gift.id, count: comboCount, lastAt: now });
+
           const coinVal = result.totalCoins || result.gift.coins;
           room.giftsCount += 1;
           room.earnedCoins += coinVal;
           room.likesCount += coinVal;
+          const hypeState = bumpRoomHype(room, Math.max(5, coinVal * 2));
           serverMetrics.totalGiftsProcessed++;
 
           let updatedBattle: LiveBattleServer | undefined;
@@ -2786,15 +2938,16 @@ wssLive.on('connection', (ws: WebSocket) => {
             }
           }
 
+          const comboSuffix = comboCount > 1 ? ` · 🔥 COMBO x${comboCount}` : '';
           const giftComment: LiveCommentServer = {
-            id: `lc_gift_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
+            id: `lc_gift_${now}_${crypto.randomBytes(2).toString('hex')}`,
             roomId,
             userId: senderId,
             userName: senderName.toString().slice(0, 48),
             userAvatar: authFromToken?.avatarUrl || userAvatar || '',
-            text: `envió ${result.gift.emoji} ${result.gift.name}${quantity > 1 ? ` x${quantity}` : ''} (+${coinVal} Coins)`,
+            text: `envió ${result.gift.emoji} ${result.gift.name}${quantity > 1 ? ` x${quantity}` : ''} (+${coinVal} Coins)${comboSuffix}`,
             type: 'gift',
-            timestamp: Date.now()
+            timestamp: now
           };
           room.comments.push(giftComment);
           if (room.comments.length > 150) room.comments.shift();
@@ -2809,6 +2962,8 @@ wssLive.on('connection', (ws: WebSocket) => {
             animation: result.gift.animation,
             quantity: quantity || 1,
             coins: coinVal,
+            comboCount,
+            ...hypeState,
             giftsCount: room.giftsCount,
             earnedCoins: room.earnedCoins,
             likesCount: room.likesCount,
@@ -2828,6 +2983,8 @@ wssLive.on('connection', (ws: WebSocket) => {
             broadcastToLiveRoom(updatedBattle.challengerRoomId, 'live:battle_update', battleUpdate);
             broadcastToLiveRoom(updatedBattle.opponentRoomId, 'live:battle_update', battleUpdate);
           }
+
+          engagementService.recordActionProgress(senderId, 'send_gift_or_drop', 1);
           break;
         }
 
@@ -3261,6 +3418,270 @@ wssLive.on('connection', (ws: WebSocket) => {
           break;
         }
 
+        case 'live:poll_create': {
+          const { roomId, question, options, durationSeconds = 90 } = data || {};
+          const room = liveRooms.get(roomId);
+          if (!room || liveHostSocket.get(roomId) !== ws) break;
+          const cleanQuestion = String(question || '').trim().slice(0, 160);
+          const cleanOpts = Array.isArray(options)
+            ? options.map((o: any) => String(o).trim().slice(0, 60)).filter(Boolean).slice(0, 4)
+            : [];
+          if (!cleanQuestion || cleanOpts.length < 2) {
+            ws.send(JSON.stringify({ type: 'live:moderation_notice', data: { roomId, error: 'La encuesta requiere una pregunta y entre 2 y 4 opciones.' } }));
+            break;
+          }
+
+          if (room.activePoll?.timer) clearTimeout(room.activePoll.timer);
+          const now = Date.now();
+          const dur = Math.min(300, Math.max(20, Number(durationSeconds) || 90));
+          const poll: LivePollServer = {
+            id: `lpoll_${now}_${crypto.randomBytes(3).toString('hex')}`,
+            roomId,
+            hostId: room.hostId,
+            question: cleanQuestion,
+            options: cleanOpts.map((text, idx) => ({
+              id: `opt_${idx + 1}`,
+              text,
+              votes: 0,
+              voterIds: new Set()
+            })),
+            status: 'active',
+            createdAt: now,
+            closesAt: now + dur * 1000
+          };
+          poll.timer = setTimeout(() => {
+            if (room.activePoll?.id === poll.id && room.activePoll.status === 'active') {
+              room.activePoll.status = 'closed';
+              broadcastToLiveRoom(roomId, 'live:poll_update', { roomId, poll: serializeLivePoll(room.activePoll) });
+              nakeicRepository.saveLivePoll({
+                id: poll.id,
+                roomId,
+                hostId: poll.hostId,
+                question: poll.question,
+                options: poll.options.map(o => ({ id: o.id, text: o.text, votes: o.votes })),
+                status: 'closed',
+                createdAt: poll.createdAt,
+                closesAt: poll.closesAt
+              }).catch(() => {});
+            }
+          }, dur * 1000);
+          room.activePoll = poll;
+
+          broadcastToLiveRoom(roomId, 'live:poll_update', { roomId, poll: serializeLivePoll(poll) });
+          nakeicRepository.saveLivePoll({
+            id: poll.id,
+            roomId,
+            hostId: poll.hostId,
+            question: poll.question,
+            options: poll.options.map(o => ({ id: o.id, text: o.text, votes: o.votes })),
+            status: 'active',
+            createdAt: poll.createdAt,
+            closesAt: poll.closesAt
+          }).catch(() => {});
+          break;
+        }
+
+        case 'live:poll_vote': {
+          const { roomId, pollId, optionId, token } = data || {};
+          const room = liveRooms.get(roomId);
+          const poll = room?.activePoll;
+          if (!room || !poll || poll.id !== pollId || poll.status !== 'active') break;
+          const voter = resolveLiveSessionToken(token)?.id || liveSocketToUser.get(ws)?.userId;
+          if (!voter) break;
+
+          const alreadyVoted = poll.options.some(o => o.voterIds.has(voter));
+          if (alreadyVoted) break;
+
+          const opt = poll.options.find(o => o.id === optionId);
+          if (!opt) break;
+
+          opt.voterIds.add(voter);
+          opt.votes += 1;
+          bumpRoomHype(room, 3);
+          broadcastToLiveRoom(roomId, 'live:poll_update', { roomId, poll: serializeLivePoll(poll) });
+          nakeicRepository.saveLivePoll({
+            id: poll.id,
+            roomId,
+            hostId: poll.hostId,
+            question: poll.question,
+            options: poll.options.map(o => ({ id: o.id, text: o.text, votes: o.votes })),
+            status: poll.status,
+            createdAt: poll.createdAt,
+            closesAt: poll.closesAt
+          }).catch(() => {});
+          break;
+        }
+
+        case 'live:poll_close': {
+          const { roomId } = data || {};
+          const room = liveRooms.get(roomId);
+          if (!room || liveHostSocket.get(roomId) !== ws || !room.activePoll) break;
+          if (room.activePoll.timer) clearTimeout(room.activePoll.timer);
+          room.activePoll.status = 'closed';
+          broadcastToLiveRoom(roomId, 'live:poll_update', { roomId, poll: serializeLivePoll(room.activePoll) });
+          break;
+        }
+
+        case 'live:drop_create': {
+          const { roomId, totalCoins, slots = 5, token } = data || {};
+          const room = liveRooms.get(roomId);
+          if (!room) break;
+          const authUser = resolveLiveSessionToken(token);
+          const socketIdentity = liveSocketToUser.get(ws);
+          const sponsorId = authUser?.id || (socketIdentity?.userId && db.users[socketIdentity.userId] ? socketIdentity.userId : undefined);
+          if (!sponsorId) {
+            ws.send(JSON.stringify({ type: 'live:moderation_notice', data: { roomId, error: 'Inicia sesión verificada para lanzar un Cofre Sorpresa.' } }));
+            break;
+          }
+          if (room.activeDrop && room.activeDrop.status === 'active' && room.activeDrop.expiresAt > Date.now()) {
+            ws.send(JSON.stringify({ type: 'live:moderation_notice', data: { roomId, error: 'Ya hay un Cofre Sorpresa activo en esta sala.' } }));
+            break;
+          }
+
+          const cleanCoins = Math.floor(Number(totalCoins) || 0);
+          const cleanSlots = Math.min(25, Math.max(2, Math.floor(Number(slots) || 5)));
+          if (cleanCoins < cleanSlots) {
+            ws.send(JSON.stringify({ type: 'live:moderation_notice', data: { roomId, error: `Mínimo ${cleanSlots} Coins para repartir en ${cleanSlots} turnos.` } }));
+            break;
+          }
+
+          const now = Date.now();
+          const dropId = `ldrop_${now}_${crypto.randomBytes(3).toString('hex')}`;
+          const debit = walletService.debitCoinsForLiveDrop({
+            userId: sponsorId,
+            totalCoins: cleanCoins,
+            dropId,
+            roomId
+          });
+          if (!debit.success) {
+            ws.send(JSON.stringify({ type: 'live:gift_error', data: { roomId, code: debit.code, error: debit.error } }));
+            break;
+          }
+
+          const sponsorName = authUser?.displayName || db.users[sponsorId]?.displayName || 'Creador NAKEIC';
+          const drop: LiveCoinDropServer = {
+            id: dropId,
+            roomId,
+            sponsorUserId: sponsorId,
+            sponsorName,
+            totalCoins: cleanCoins,
+            remainingCoins: cleanCoins,
+            totalSlots: cleanSlots,
+            claimedBy: new Map(),
+            status: 'active',
+            createdAt: now,
+            expiresAt: now + 90 * 1000
+          };
+          drop.timer = setTimeout(() => {
+            if (room.activeDrop?.id === drop.id && room.activeDrop.status === 'active') {
+              room.activeDrop.status = 'expired';
+              broadcastToLiveRoom(roomId, 'live:drop_update', { roomId, drop: serializeLiveCoinDrop(room.activeDrop) });
+            }
+          }, 90 * 1000);
+          room.activeDrop = drop;
+          const hypeState = bumpRoomHype(room, Math.max(15, cleanCoins));
+
+          const sysComment: LiveCommentServer = {
+            id: `lc_drop_${now}_${crypto.randomBytes(2).toString('hex')}`,
+            roomId,
+            userId: sponsorId,
+            userName: sponsorName,
+            text: `🎁 lanzó un Cofre Sorpresa de ${cleanCoins} NAKEIC Coins (${cleanSlots} ganadores)`,
+            type: 'gift',
+            timestamp: now
+          };
+          room.comments.push(sysComment);
+          if (room.comments.length > 150) room.comments.shift();
+
+          broadcastToLiveRoom(roomId, 'live:comment', { roomId, comment: sysComment });
+          broadcastToLiveRoom(roomId, 'live:drop_update', { roomId, drop: serializeLiveCoinDrop(drop), ...hypeState });
+          ws.send(JSON.stringify({ type: 'wallet:balance_update', data: { wallet: debit.wallet } }));
+          engagementService.recordActionProgress(sponsorId, 'send_gift_or_drop', 1);
+          nakeicRepository.saveLiveCoinDrop({
+            id: drop.id,
+            roomId,
+            sponsorUserId: drop.sponsorUserId,
+            sponsorName: drop.sponsorName,
+            totalCoins: drop.totalCoins,
+            remainingCoins: drop.remainingCoins,
+            totalSlots: drop.totalSlots,
+            claimedCount: 0,
+            status: 'active',
+            createdAt: drop.createdAt,
+            expiresAt: drop.expiresAt
+          }).catch(() => {});
+          break;
+        }
+
+        case 'live:drop_claim': {
+          const { roomId, dropId, token } = data || {};
+          const room = liveRooms.get(roomId);
+          const drop = room?.activeDrop;
+          if (!room || !drop || drop.id !== dropId) break;
+          if (drop.status !== 'active' || drop.expiresAt <= Date.now() || drop.claimedBy.size >= drop.totalSlots || drop.remainingCoins <= 0) {
+            ws.send(JSON.stringify({ type: 'live:moderation_notice', data: { roomId, error: 'Este Cofre Sorpresa ya fue abierto por completo o expiró.' } }));
+            break;
+          }
+
+          const authUser = resolveLiveSessionToken(token);
+          const socketIdentity = liveSocketToUser.get(ws);
+          const claimerId = authUser?.id || (socketIdentity?.userId && db.users[socketIdentity.userId] ? socketIdentity.userId : undefined);
+          if (!claimerId) {
+            ws.send(JSON.stringify({ type: 'live:moderation_notice', data: { roomId, error: 'Inicia sesión verificada para ganar NAKEIC Coins del cofre.' } }));
+            break;
+          }
+          if (drop.claimedBy.has(claimerId)) {
+            ws.send(JSON.stringify({ type: 'live:moderation_notice', data: { roomId, error: 'Ya abriste este Cofre Sorpresa.' } }));
+            break;
+          }
+
+          const slotsLeft = drop.totalSlots - drop.claimedBy.size;
+          const share =
+            slotsLeft === 1
+              ? drop.remainingCoins
+              : Math.max(1, Math.min(drop.remainingCoins - (slotsLeft - 1), Math.floor(drop.remainingCoins / slotsLeft)));
+
+          drop.remainingCoins -= share;
+          drop.claimedBy.set(claimerId, share);
+          if (drop.claimedBy.size >= drop.totalSlots || drop.remainingCoins <= 0) {
+            drop.status = 'claimed_all';
+            if (drop.timer) clearTimeout(drop.timer);
+          }
+
+          const credit = walletService.creditCoinsFromLiveDrop({
+            userId: claimerId,
+            coins: share,
+            dropId: drop.id,
+            roomId
+          });
+
+          const claimerName = authUser?.displayName || db.users[claimerId]?.displayName || 'Espectador';
+          ws.send(JSON.stringify({
+            type: 'live:drop_claimed',
+            data: { roomId, dropId: drop.id, coinsWon: share, wallet: credit.wallet }
+          }));
+          ws.send(JSON.stringify({ type: 'wallet:balance_update', data: { wallet: credit.wallet } }));
+          broadcastToLiveRoom(roomId, 'live:drop_update', {
+            roomId,
+            drop: serializeLiveCoinDrop(drop),
+            lastWinner: { userId: claimerId, userName: claimerName, coinsWon: share }
+          });
+          nakeicRepository.saveLiveCoinDrop({
+            id: drop.id,
+            roomId,
+            sponsorUserId: drop.sponsorUserId,
+            sponsorName: drop.sponsorName,
+            totalCoins: drop.totalCoins,
+            remainingCoins: drop.remainingCoins,
+            totalSlots: drop.totalSlots,
+            claimedCount: drop.claimedBy.size,
+            status: drop.status,
+            createdAt: drop.createdAt,
+            expiresAt: drop.expiresAt
+          }).catch(() => {});
+          break;
+        }
+
         case 'live:stop': {
           const { roomId } = data || {};
           if (roomId && liveHostSocket.get(roomId) === ws) {
@@ -3445,6 +3866,7 @@ app.post('/api/live/report', requireAuth, (req: AuthenticatedRequest, res) => {
   db.reports.unshift(report);
   serverMetrics.totalReportsFiled++;
   saveDatabase(db);
+  nakeicRepository.saveReport(report).catch(() => {});
   res.json({ success: true, report });
 });
 
@@ -3467,10 +3889,17 @@ app.post('/api/live/gift', requireAuth, (req: AuthenticatedRequest, res) => {
     return res.status(status).json({ error: result.error, code: result.code });
   }
 
+  const now = Date.now();
+  const comboKey = `${req.user!.id}:${result.gift.id}`;
+  const prevCombo = room.giftComboMap.get(comboKey);
+  const comboCount = prevCombo && now - prevCombo.lastAt <= 5500 ? prevCombo.count + 1 : 1;
+  room.giftComboMap.set(comboKey, { giftId: result.gift.id, count: comboCount, lastAt: now });
+
   const coinVal = result.totalCoins || result.gift.coins;
   room.giftsCount += 1;
   room.earnedCoins += coinVal;
   room.likesCount += coinVal;
+  const hypeState = bumpRoomHype(room, Math.max(5, coinVal * 2));
   serverMetrics.totalGiftsProcessed++;
 
   if (room.activeBattleId) {
@@ -3484,15 +3913,16 @@ app.post('/api/live/gift', requireAuth, (req: AuthenticatedRequest, res) => {
     }
   }
 
+  const comboSuffix = comboCount > 1 ? ` · 🔥 COMBO x${comboCount}` : '';
   const giftComment: LiveCommentServer = {
-    id: `lc_gift_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
+    id: `lc_gift_${now}_${crypto.randomBytes(2).toString('hex')}`,
     roomId,
     userId: req.user!.id,
     userName: req.user!.displayName,
     userAvatar: req.user!.avatarUrl,
-    text: `envió ${result.gift.emoji} ${result.gift.name}${quantity > 1 ? ` x${quantity}` : ''} (+${coinVal} Coins)`,
+    text: `envió ${result.gift.emoji} ${result.gift.name}${quantity > 1 ? ` x${quantity}` : ''} (+${coinVal} Coins)${comboSuffix}`,
     type: 'gift',
-    timestamp: Date.now()
+    timestamp: now
   };
   room.comments.push(giftComment);
   if (room.comments.length > 150) room.comments.shift();
@@ -3507,19 +3937,185 @@ app.post('/api/live/gift', requireAuth, (req: AuthenticatedRequest, res) => {
     animation: result.gift.animation,
     quantity,
     coins: coinVal,
+    comboCount,
+    ...hypeState,
     giftsCount: room.giftsCount,
     earnedCoins: room.earnedCoins,
     likesCount: room.likesCount,
     comment: giftComment
   });
 
+  engagementService.recordActionProgress(req.user!.id, 'send_gift_or_drop', 1);
+
   res.json({
     success: true,
     wallet: walletService.getOrCreateWallet(req.user!.id),
     transaction: result.senderTx,
     gift: result.gift,
-    totalCoins: coinVal
+    totalCoins: coinVal,
+    comboCount,
+    ...hypeState
   });
+});
+
+// REST endpoints for NAKEIC LIVE Polls & Coin Drop Chests (100% parity with WS)
+app.post('/api/live/:roomId/polls', requireAuth, (req: AuthenticatedRequest, res) => {
+  const room = liveRooms.get(req.params.roomId);
+  if (!room) return res.status(404).json({ error: 'Sala LIVE no encontrada.' });
+  if (room.hostId !== req.user!.id) {
+    return res.status(403).json({ error: 'Solo el anfitrión puede lanzar encuestas en vivo.' });
+  }
+  const { question, options, durationSeconds = 90 } = req.body || {};
+  const cleanQuestion = String(question || '').trim().slice(0, 160);
+  const cleanOpts = Array.isArray(options)
+    ? options.map((o: any) => String(o).trim().slice(0, 60)).filter(Boolean).slice(0, 4)
+    : [];
+  if (!cleanQuestion || cleanOpts.length < 2) {
+    return res.status(400).json({ error: 'La encuesta requiere pregunta y entre 2 y 4 opciones.' });
+  }
+  if (room.activePoll?.timer) clearTimeout(room.activePoll.timer);
+  const now = Date.now();
+  const dur = Math.min(300, Math.max(20, Number(durationSeconds) || 90));
+  const poll: LivePollServer = {
+    id: `lpoll_${now}_${crypto.randomBytes(3).toString('hex')}`,
+    roomId: room.id,
+    hostId: room.hostId,
+    question: cleanQuestion,
+    options: cleanOpts.map((text, idx) => ({ id: `opt_${idx + 1}`, text, votes: 0, voterIds: new Set() })),
+    status: 'active',
+    createdAt: now,
+    closesAt: now + dur * 1000
+  };
+  poll.timer = setTimeout(() => {
+    if (room.activePoll?.id === poll.id && room.activePoll.status === 'active') {
+      room.activePoll.status = 'closed';
+      broadcastToLiveRoom(room.id, 'live:poll_update', { roomId: room.id, poll: serializeLivePoll(room.activePoll) });
+    }
+  }, dur * 1000);
+  room.activePoll = poll;
+  const serialized = serializeLivePoll(poll);
+  broadcastToLiveRoom(room.id, 'live:poll_update', { roomId: room.id, poll: serialized });
+  nakeicRepository.saveLivePoll({
+    id: poll.id,
+    roomId: room.id,
+    hostId: poll.hostId,
+    question: poll.question,
+    options: poll.options.map(o => ({ id: o.id, text: o.text, votes: o.votes })),
+    status: 'active',
+    createdAt: poll.createdAt,
+    closesAt: poll.closesAt
+  }).catch(() => {});
+  res.status(201).json({ success: true, poll: serialized });
+});
+
+app.post('/api/live/:roomId/polls/:pollId/vote', requireAuth, (req: AuthenticatedRequest, res) => {
+  const room = liveRooms.get(req.params.roomId);
+  const poll = room?.activePoll;
+  if (!room || !poll || poll.id !== req.params.pollId) {
+    return res.status(404).json({ error: 'Encuesta no encontrada.' });
+  }
+  if (poll.status !== 'active') {
+    return res.status(400).json({ error: 'La encuesta ya cerró.' });
+  }
+  if (poll.options.some(o => o.voterIds.has(req.user!.id))) {
+    return res.status(409).json({ error: 'Ya votaste en esta encuesta.' });
+  }
+  const opt = poll.options.find(o => o.id === String(req.body?.optionId || ''));
+  if (!opt) return res.status(400).json({ error: 'Opción inválida.' });
+  opt.voterIds.add(req.user!.id);
+  opt.votes += 1;
+  bumpRoomHype(room, 3);
+  const serialized = serializeLivePoll(poll);
+  broadcastToLiveRoom(room.id, 'live:poll_update', { roomId: room.id, poll: serialized });
+  res.json({ success: true, poll: serialized });
+});
+
+app.post('/api/live/:roomId/drops', requireAuth, (req: AuthenticatedRequest, res) => {
+  const room = liveRooms.get(req.params.roomId);
+  if (!room) return res.status(404).json({ error: 'Sala LIVE no encontrada.' });
+  if (room.activeDrop && room.activeDrop.status === 'active' && room.activeDrop.expiresAt > Date.now()) {
+    return res.status(409).json({ error: 'Ya hay un Cofre Sorpresa activo en esta sala.' });
+  }
+  const cleanCoins = Math.floor(Number(req.body?.totalCoins) || 0);
+  const cleanSlots = Math.min(25, Math.max(2, Math.floor(Number(req.body?.slots) || 5)));
+  if (cleanCoins < cleanSlots) {
+    return res.status(400).json({ error: `El monto mínimo para ${cleanSlots} turnos es ${cleanSlots} Coins.` });
+  }
+  const now = Date.now();
+  const dropId = `ldrop_${now}_${crypto.randomBytes(3).toString('hex')}`;
+  const debit = walletService.debitCoinsForLiveDrop({
+    userId: req.user!.id,
+    totalCoins: cleanCoins,
+    dropId,
+    roomId: room.id
+  });
+  if (!debit.success) {
+    return res.status(debit.code === 'INSUFFICIENT_BALANCE' ? 402 : 400).json({ error: debit.error, code: debit.code });
+  }
+  const drop: LiveCoinDropServer = {
+    id: dropId,
+    roomId: room.id,
+    sponsorUserId: req.user!.id,
+    sponsorName: req.user!.displayName,
+    totalCoins: cleanCoins,
+    remainingCoins: cleanCoins,
+    totalSlots: cleanSlots,
+    claimedBy: new Map(),
+    status: 'active',
+    createdAt: now,
+    expiresAt: now + 90 * 1000
+  };
+  drop.timer = setTimeout(() => {
+    if (room.activeDrop?.id === drop.id && room.activeDrop.status === 'active') {
+      room.activeDrop.status = 'expired';
+      broadcastToLiveRoom(room.id, 'live:drop_update', { roomId: room.id, drop: serializeLiveCoinDrop(room.activeDrop) });
+    }
+  }, 90 * 1000);
+  room.activeDrop = drop;
+  const hypeState = bumpRoomHype(room, Math.max(15, cleanCoins));
+  const serialized = serializeLiveCoinDrop(drop);
+  broadcastToLiveRoom(room.id, 'live:drop_update', { roomId: room.id, drop: serialized, ...hypeState });
+  engagementService.recordActionProgress(req.user!.id, 'send_gift_or_drop', 1);
+  res.status(201).json({ success: true, drop: serialized, wallet: debit.wallet });
+});
+
+app.post('/api/live/:roomId/drops/:dropId/claim', requireAuth, (req: AuthenticatedRequest, res) => {
+  const room = liveRooms.get(req.params.roomId);
+  const drop = room?.activeDrop;
+  if (!room || !drop || drop.id !== req.params.dropId) {
+    return res.status(404).json({ error: 'Cofre Sorpresa no encontrado.' });
+  }
+  if (drop.status !== 'active' || drop.expiresAt <= Date.now() || drop.claimedBy.size >= drop.totalSlots || drop.remainingCoins <= 0) {
+    return res.status(410).json({ error: 'Este Cofre Sorpresa ya fue abierto por completo o expiró.' });
+  }
+  if (drop.claimedBy.has(req.user!.id)) {
+    return res.status(409).json({ error: 'Ya reclamaste tu premio de este Cofre Sorpresa.' });
+  }
+  const slotsLeft = drop.totalSlots - drop.claimedBy.size;
+  const share =
+    slotsLeft === 1
+      ? drop.remainingCoins
+      : Math.max(1, Math.min(drop.remainingCoins - (slotsLeft - 1), Math.floor(drop.remainingCoins / slotsLeft)));
+
+  drop.remainingCoins -= share;
+  drop.claimedBy.set(req.user!.id, share);
+  if (drop.claimedBy.size >= drop.totalSlots || drop.remainingCoins <= 0) {
+    drop.status = 'claimed_all';
+    if (drop.timer) clearTimeout(drop.timer);
+  }
+  const credit = walletService.creditCoinsFromLiveDrop({
+    userId: req.user!.id,
+    coins: share,
+    dropId: drop.id,
+    roomId: room.id
+  });
+  const serialized = serializeLiveCoinDrop(drop);
+  broadcastToLiveRoom(room.id, 'live:drop_update', {
+    roomId: room.id,
+    drop: serialized,
+    lastWinner: { userId: req.user!.id, userName: req.user!.displayName, coinsWon: share }
+  });
+  res.json({ success: true, coinsWon: share, drop: serialized, wallet: credit.wallet });
 });
 
 // Direct APK download routes
@@ -3553,8 +4149,8 @@ app.get('/api/users', (req, res) => {
 });
 
 // Register user - Strict OTP Verification Required
-app.post('/api/auth/register', (req, res) => {
-  const { phoneNumber, displayName, username, bio, avatarUrl, otpCode, password, pin, deviceName, platform } = req.body;
+app.post('/api/auth/register', async (req, res) => {
+  const { phoneNumber, email, displayName, username, bio, avatarUrl, otpCode, password, pin, deviceName, platform } = req.body;
   if (!phoneNumber || !displayName) {
     return res.status(400).json({ error: 'Número de teléfono y nombre son obligatorios' });
   }
@@ -3572,42 +4168,16 @@ app.post('/api/auth/register', (req, res) => {
     return res.status(400).json({ error: 'La contraseña debe tener al menos 6 caracteres.' });
   }
 
-  const cleanPhone = phoneNumber.replace(/[\s\-\(\)\+]/g, '');
-  const entry = otpStore.get(cleanPhone);
-
-  if (!entry) {
-    return res.status(401).json({ error: 'No hay un código OTP activo para este número o ha expirado.' });
+  const cleanPhone = String(phoneNumber).replace(/[\s\-\(\)\+]/g, '');
+  const otpResult = await verifyOtpProof({
+    cleanPhone,
+    rawPhone: String(phoneNumber),
+    otpCode: String(otpCode),
+    consume: true
+  });
+  if (!otpResult.ok) {
+    return res.status(401).json({ error: otpResult.error });
   }
-
-  if (entry.isUsed) {
-    return res.status(401).json({ error: 'Este código OTP ya fue utilizado. Solicite uno nuevo.' });
-  }
-
-  if (Date.now() > entry.expiresAt) {
-    otpStore.delete(cleanPhone);
-    return res.status(401).json({ error: 'El código OTP ha expirado. Solicite uno nuevo.' });
-  }
-
-  if (entry.attempts >= 3) {
-    otpStore.delete(cleanPhone);
-    return res.status(401).json({ error: 'Demasiados intentos fallidos. Código invalidado por seguridad.' });
-  }
-
-  const candidateHash = hashOtpCode(String(otpCode).trim(), cleanPhone);
-  const isMatch = crypto.timingSafeEqual(
-    Buffer.from(candidateHash, 'utf-8'),
-    Buffer.from(entry.hashedCode, 'utf-8')
-  );
-
-  if (!isMatch) {
-    entry.attempts++;
-    return res.status(401).json({ error: 'Código de verificación incorrecto.' });
-  }
-
-  // OTP valid: mark used and delete to prevent replay attacks
-  entry.isUsed = true;
-  otpStore.delete(cleanPhone);
-  testSmsOutbox.delete(cleanPhone);
 
   // Check if user already exists
   let user = Object.values(db.users).find(u => u.phoneNumber.replace(/[\s\-\(\)\+]/g, '') === cleanPhone);
@@ -3620,6 +4190,7 @@ app.post('/api/auth/register', (req, res) => {
     user = {
       id,
       phoneNumber: cleanPhone.startsWith('+') ? cleanPhone : `+${cleanPhone}`,
+      email: email && typeof email === 'string' && email.includes('@') ? email.trim().toLowerCase() : undefined,
       displayName,
       username: username || displayName.toLowerCase().replace(/[^a-z0-9]/g, '_').substring(0, 20),
       bio: bio || 'Conectado con NAKEIC 🚀',
@@ -3646,6 +4217,7 @@ app.post('/api/auth/register', (req, res) => {
         db.conversations['conv_group_general'].participantIds.push(id);
       }
     }
+    ensurePersonalSavedChat(user, db);
 
     walletService.getOrCreateWallet(id, 100);
     saveDatabase(db);
@@ -3673,13 +4245,25 @@ app.post('/api/auth/register', (req, res) => {
     saveDatabase(db);
   }
 
+  nakeicRepository.saveUser({
+    id: user.id,
+    phoneNumber: user.phoneNumber,
+    displayName: user.displayName,
+    username: user.username,
+    bio: user.bio,
+    avatarUrl: user.avatarUrl,
+    isOnline: user.isOnline,
+    lastSeen: user.lastSeen,
+    createdAt: user.createdAt
+  }).catch(() => {});
+
   const { token, session } = issueUserSession(user, deviceName, platform, req.ip);
 
   res.json({ success: true, user: sanitizeUser(user), token, session });
 });
 
 // User Login endpoint - Strict OTP Verification Required
-app.post('/api/auth/login', (req, res) => {
+app.post('/api/auth/login', async (req, res) => {
   const { phoneNumber, otpCode, deviceName, platform } = req.body;
   if (!phoneNumber) {
     return res.status(400).json({ error: 'El número de teléfono es obligatorio' });
@@ -3694,54 +4278,35 @@ app.post('/api/auth/login', (req, res) => {
     });
   }
 
-  const cleanTarget = phoneNumber.replace(/[\s\-\(\)\+]/g, '');
-  const entry = otpStore.get(cleanTarget);
-
-  if (!entry) {
-    return res.status(401).json({ error: 'No hay un código OTP activo para este número o ha expirado.' });
-  }
-
-  if (entry.isUsed) {
-    return res.status(401).json({ error: 'Este código OTP ya fue utilizado. Solicite uno nuevo.' });
-  }
-
-  if (Date.now() > entry.expiresAt) {
-    otpStore.delete(cleanTarget);
-    return res.status(401).json({ error: 'El código OTP ha expirado. Solicite uno nuevo.' });
-  }
-
-  if (entry.attempts >= 3) {
-    otpStore.delete(cleanTarget);
-    return res.status(401).json({ error: 'Demasiados intentos fallidos. Código invalidado por seguridad.' });
-  }
-
-  const candidateHash = hashOtpCode(String(otpCode).trim(), cleanTarget);
-  const isMatch = crypto.timingSafeEqual(
-    Buffer.from(candidateHash, 'utf-8'),
-    Buffer.from(entry.hashedCode, 'utf-8')
-  );
-
-  if (!isMatch) {
-    entry.attempts++;
-    return res.status(401).json({ error: 'Código de verificación incorrecto.' });
-  }
-
-  // Mark OTP used and delete to prevent replay attacks
-  entry.isUsed = true;
-  otpStore.delete(cleanTarget);
-  testSmsOutbox.delete(cleanTarget);
-
+  const cleanTarget = String(phoneNumber).replace(/[\s\-\(\)\+]/g, '');
   const user = Object.values(db.users).find(u =>
     u.phoneNumber.replace(/[\s\-\(\)\+]/g, '') === cleanTarget
   );
 
+  // Verify OTP first; only consume it once we know user exists so new users can complete /register cleanly
+  const otpResult = await verifyOtpProof({
+    cleanPhone: cleanTarget,
+    rawPhone: String(phoneNumber),
+    otpCode: String(otpCode),
+    consume: Boolean(user)
+  });
+
+  if (!otpResult.ok) {
+    return res.status(401).json({ error: otpResult.error });
+  }
+
   if (!user) {
-    return res.status(404).json({ error: 'Usuario no encontrado en NAKEIC. Por favor regístrese primero.' });
+    return res.status(404).json({
+      error: 'Usuario no encontrado en NAKEIC. Por favor regístrese primero.',
+      otpVerified: true
+    });
   }
 
   user.isOnline = true;
   user.lastSeen = Date.now();
+  ensureUserInCommunityAndSaved(user, db);
   walletService.getOrCreateWallet(user.id);
+  saveDatabase(db);
 
   const { token, session } = issueUserSession(user, deviceName, platform, req.ip);
 
@@ -3751,6 +4316,125 @@ app.post('/api/auth/login', (req, res) => {
   });
 
   res.json({ success: true, user: sanitizeUser(user), token, session });
+});
+
+// Global Verified Firebase / Google Sign-In Endpoint (RS256 verified against Google X.509 certs)
+app.post('/api/auth/firebase', async (req, res) => {
+  const { idToken, phoneNumber, displayName, username, bio, deviceName, platform } = req.body || {};
+  if (!idToken || typeof idToken !== 'string') {
+    return res.status(400).json({ error: 'Se requiere idToken de Firebase válido.' });
+  }
+
+  let identity;
+  try {
+    identity = await verifyFirebaseIdToken(idToken);
+  } catch (err: any) {
+    return res.status(401).json({ error: err?.message || 'Token de Google/Firebase inválido o expirado.' });
+  }
+
+  let user = Object.values(db.users).find(
+    u => u.firebaseUid === identity.uid || (u.email && u.email.toLowerCase() === identity.email)
+  );
+
+  let isNewUser = false;
+  if (!user) {
+    isNewUser = true;
+    const id = `user_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+    const resolvedName = (
+      (typeof displayName === 'string' && displayName.trim()) ||
+      identity.name ||
+      identity.email.split('@')[0] ||
+      'Usuario NAKEIC'
+    ).slice(0, 80);
+
+    const baseUsername = (
+      (typeof username === 'string' && username.trim()) ||
+      identity.email.split('@')[0] ||
+      resolvedName
+    )
+      .toLowerCase()
+      .replace(/[^a-z0-9_.]/g, '_')
+      .slice(0, 24);
+    const uniqueSuffix = crypto.randomBytes(2).toString('hex');
+    const resolvedUsername = Object.values(db.users).some(u => u.username === baseUsername)
+      ? `${baseUsername.slice(0, 18)}_${uniqueSuffix}`
+      : baseUsername || `user_${uniqueSuffix}`;
+
+    const normalizedPhone = phoneNumber ? normalizePhoneToE164(String(phoneNumber)) : '';
+
+    user = {
+      id,
+      firebaseUid: identity.uid,
+      phoneNumber: normalizedPhone,
+      email: identity.email,
+      displayName: resolvedName,
+      username: resolvedUsername,
+      bio: (typeof bio === 'string' && bio.trim()) || 'Conectado con NAKEIC 🚀',
+      avatarUrl: identity.picture || `https://api.dicebear.com/7.x/bottts/svg?seed=${id}`,
+      isOnline: true,
+      lastSeen: Date.now(),
+      privacy: {
+        lastSeenVisibility: 'everyone',
+        profilePhotoVisibility: 'everyone',
+        readReceiptsEnabled: true,
+        statusVisibility: 'everyone',
+        disappearingDefaultSeconds: 0
+      },
+      createdAt: Date.now()
+    };
+
+    db.users[id] = user;
+
+    if (db.conversations['conv_group_general']) {
+      if (!db.conversations['conv_group_general'].participantIds.includes(id)) {
+        db.conversations['conv_group_general'].participantIds.push(id);
+      }
+    }
+    ensurePersonalSavedChat(user, db);
+
+    walletService.getOrCreateWallet(id, 100);
+    saveDatabase(db);
+
+    broadcast({
+      type: 'user:new_registered',
+      data: { user: sanitizeUser(user) }
+    });
+  } else {
+    user.firebaseUid = identity.uid;
+    user.email = identity.email;
+    if (!user.avatarUrl && identity.picture) user.avatarUrl = identity.picture;
+    user.isOnline = true;
+    user.lastSeen = Date.now();
+    ensureUserInCommunityAndSaved(user, db);
+    walletService.getOrCreateWallet(user.id);
+    saveDatabase(db);
+  }
+
+  nakeicRepository.saveUser({
+    id: user.id,
+    phoneNumber: user.phoneNumber,
+    displayName: user.displayName,
+    username: user.username,
+    bio: user.bio,
+    avatarUrl: user.avatarUrl,
+    isOnline: user.isOnline,
+    lastSeen: user.lastSeen,
+    createdAt: user.createdAt
+  }).catch(() => {});
+
+  const { token, session } = issueUserSession(
+    user,
+    deviceName || 'NAKEIC Global Web / Android',
+    platform || 'Firebase Google Auth',
+    req.ip
+  );
+
+  broadcast({
+    type: 'presence:update',
+    data: { userId: user.id, isOnline: true, lastSeen: Date.now() }
+  });
+
+  res.json({ success: true, isNewUser, user: sanitizeUser(user), token, session });
 });
 
 // Password Login endpoint (scrypt verified)
@@ -3769,7 +4453,9 @@ app.post('/api/auth/login/password', (req, res) => {
   }
   user.isOnline = true;
   user.lastSeen = Date.now();
+  ensureUserInCommunityAndSaved(user, db);
   walletService.getOrCreateWallet(user.id);
+  saveDatabase(db);
   const { token, session } = issueUserSession(user, deviceName, platform, req.ip);
   broadcast({
     type: 'presence:update',
@@ -3811,7 +4497,7 @@ app.post('/api/auth/password/set', requireAuth, (req: AuthenticatedRequest, res)
 });
 
 // Account Recovery via OTP (resets password and revokes all prior sessions)
-app.post('/api/auth/password/recover', (req, res) => {
+app.post('/api/auth/password/recover', async (req, res) => {
   const { phoneNumber, otpCode, newPassword, deviceName, platform } = req.body || {};
   if (!phoneNumber || !otpCode || !newPassword) {
     return res.status(400).json({ error: 'phoneNumber, otpCode y newPassword son obligatorios.' });
@@ -3821,21 +4507,15 @@ app.post('/api/auth/password/recover', (req, res) => {
   }
 
   const cleanPhone = String(phoneNumber).replace(/[\s\-\(\)\+]/g, '');
-  const entry = otpStore.get(cleanPhone);
-  if (!entry || entry.isUsed || Date.now() > entry.expiresAt || entry.attempts >= 3) {
-    return res.status(401).json({ error: 'Código OTP de recuperación inválido, usado o expirado.' });
+  const otpResult = await verifyOtpProof({
+    cleanPhone,
+    rawPhone: String(phoneNumber),
+    otpCode: String(otpCode),
+    consume: true
+  });
+  if (!otpResult.ok) {
+    return res.status(401).json({ error: otpResult.error });
   }
-
-  const candidateHash = hashOtpCode(String(otpCode).trim(), cleanPhone);
-  const isMatch = crypto.timingSafeEqual(Buffer.from(candidateHash, 'utf-8'), Buffer.from(entry.hashedCode, 'utf-8'));
-  if (!isMatch) {
-    entry.attempts++;
-    return res.status(401).json({ error: 'Código OTP de recuperación incorrecto.' });
-  }
-
-  entry.isUsed = true;
-  otpStore.delete(cleanPhone);
-  testSmsOutbox.delete(cleanPhone);
 
   const user = Object.values(db.users).find(u => u.phoneNumber.replace(/[\s\-\(\)\+]/g, '') === cleanPhone);
   if (!user) {
@@ -3883,6 +4563,7 @@ app.post('/api/users/fcm-token', requireAuth, (req: AuthenticatedRequest, res) =
   if (db.users[userId]) {
     db.users[userId].fcmToken = fcmToken;
     saveDatabase(db);
+    nakeicRepository.saveDeviceFcmToken(userId, String(fcmToken)).catch(() => {});
   }
 
   res.json({ success: true, userId, fcmToken });
@@ -3890,19 +4571,42 @@ app.post('/api/users/fcm-token', requireAuth, (req: AuthenticatedRequest, res) =
 
 // --- Phase 2: Complete Authentication & User Management Suite ---
 
-// Send OTP
-app.post('/api/auth/otp/send', (req, res) => {
-  const { phoneNumber } = req.body;
+// Real OTP provider capability discovery (never exposes keys)
+app.get('/api/auth/otp/providers', (_req, res) => {
+  const status = getOtpProviderStatus();
+  res.json({
+    success: true,
+    smsConfigured: status.smsConfigured,
+    emailConfigured: status.emailConfigured,
+    activeSmsProvider: status.activeSmsProvider,
+    activeEmailProvider: status.activeEmailProvider
+  });
+});
+
+// Send Real OTP via SMS carrier (Twilio / Vonage / Webhook) or Email backup
+app.post('/api/auth/otp/send', async (req, res) => {
+  const { phoneNumber, email, channel } = req.body || {};
   if (!phoneNumber) {
     return res.status(400).json({ error: 'El número de teléfono es obligatorio' });
   }
 
-  const cleanPhone = phoneNumber.replace(/[\s\-\(\)\+]/g, '');
+  const e164Phone = normalizePhoneToE164(String(phoneNumber));
+  if (!e164Phone) {
+    return res.status(400).json({ error: 'Número telefónico inválido. Usa código de país + número válido.' });
+  }
+  const cleanPhone = e164Phone.replace(/\D/g, '');
   const clientIp = req.ip || '127.0.0.1';
   const now = Date.now();
 
   // Check if request is authenticated from internal QA test runner
-  const isInternalTest = Boolean(req.headers['x-nakeic-internal-key'] && INTERNAL_TEST_SECRET && req.headers['x-nakeic-internal-key'] === INTERNAL_TEST_SECRET);
+  const internalKeyHeader = String(req.headers['x-nakeic-internal-key'] || '');
+  const isInternalTest = Boolean(
+    process.env.NODE_ENV !== 'production' &&
+    internalKeyHeader &&
+    INTERNAL_TEST_SECRET &&
+    internalKeyHeader.length === INTERNAL_TEST_SECRET.length &&
+    crypto.timingSafeEqual(Buffer.from(internalKeyHeader), Buffer.from(INTERNAL_TEST_SECRET))
+  );
 
   // 1. IP Rate Limiting (max 10 requests per 10 minutes, exempt internal test runner)
   if (!isInternalTest && clientIp !== '127.0.0.1' && clientIp !== '::1') {
@@ -3930,25 +4634,72 @@ app.post('/api/auth/otp/send', (req, res) => {
   const hashedCode = hashOtpCode(code, cleanPhone);
   const expiresAt = now + 5 * 60 * 1000; // 5 minutes validity
 
+  if (isInternalTest) {
+    otpStore.set(cleanPhone, {
+      hashedCode,
+      provider: 'internal_qa',
+      expiresAt,
+      attempts: 0,
+      lastRequestedAt: now,
+      isUsed: false
+    });
+    testSmsOutbox.set(cleanPhone, { code, sentAt: now });
+    return res.json({
+      success: true,
+      message: 'Código OTP registrado en outbox QA autorizado.',
+      phoneNumber: cleanPhone,
+      deliveryChannel: 'internal_qa',
+      deliveredExternally: false,
+      expiresInSeconds: 300
+    });
+  }
+
+  // 4. Real External Carrier Dispatch (No simulated success!)
+  const dispatch = await dispatchRealOtp({
+    phoneNumber: e164Phone,
+    code,
+    email: typeof email === 'string' ? email : undefined,
+    preferredChannel: channel === 'email' ? 'email' : 'sms'
+  });
+
+  if (!dispatch.delivered) {
+    const httpCode =
+      dispatch.code === 'SMS_PROVIDER_NOT_CONFIGURED'
+        ? 503
+        : dispatch.code === 'INVALID_DESTINATION'
+        ? 400
+        : 502;
+    console.warn(`[NAKEIC Real OTP] Envío rechazado para ${maskPhoneNumber(e164Phone)} (${dispatch.provider}): ${dispatch.code}`);
+    return res.status(httpCode).json({
+      success: false,
+      code: dispatch.code || 'CARRIER_REJECTED',
+      provider: dispatch.provider,
+      error: dispatch.error || 'No se pudo enviar el código de verificación real al teléfono.'
+    });
+  }
+
   otpStore.set(cleanPhone, {
-    hashedCode,
+    hashedCode: dispatch.provider === 'twilio_verify' ? 'twilio_verify' : hashedCode,
+    provider: dispatch.provider,
     expiresAt,
     attempts: 0,
     lastRequestedAt: now,
     isUsed: false
   });
 
-  // Store in secured internal test outbox for automated QA without leaking in public API
-  testSmsOutbox.set(cleanPhone, { code, sentAt: now });
-
-  console.log(`[NAKEIC Auth Security] OTP despachado para ${cleanPhone.slice(0, 3)}****${cleanPhone.slice(-2)} (Vence en 5m)`);
+  console.log(`[NAKEIC Real OTP] Código enviado vía ${dispatch.provider} a ${maskPhoneNumber(e164Phone)}`);
 
   res.json({
     success: true,
-    message: 'Código de verificación OTP enviado exitosamente.',
+    message: dispatch.provider.includes('email')
+      ? 'Código real enviado a tu correo electrónico.'
+      : 'Código SMS real enviado a tu teléfono.',
     phoneNumber: cleanPhone,
-    expiresInSeconds: 300
-    // debugCode ELIMINADO para producción según directiva de seguridad
+    destinationMasked: maskPhoneNumber(e164Phone),
+    deliveryChannel: dispatch.provider,
+    deliveredExternally: true,
+    expiresInSeconds: 300,
+    resendAfterSeconds: 60
   });
 });
 
@@ -4006,49 +4757,22 @@ if (process.env.NODE_ENV !== 'production') {
 }
 
 // Verify OTP
-app.post('/api/auth/otp/verify', (req, res) => {
+app.post('/api/auth/otp/verify', async (req, res) => {
   const { phoneNumber, code, displayName, password, deviceName } = req.body;
   if (!phoneNumber || !code) {
     return res.status(400).json({ error: 'Teléfono y código OTP son requeridos' });
   }
 
-  const cleanPhone = phoneNumber.replace(/[\s\-\(\)\+]/g, '');
-  const entry = otpStore.get(cleanPhone);
-
-  if (!entry) {
-    return res.status(400).json({ error: 'No hay un código OTP activo para este número o ha expirado.' });
+  const cleanPhone = String(phoneNumber).replace(/[\s\-\(\)\+]/g, '');
+  const otpResult = await verifyOtpProof({
+    cleanPhone,
+    rawPhone: String(phoneNumber),
+    otpCode: String(code),
+    consume: true
+  });
+  if (!otpResult.ok) {
+    return res.status(400).json({ error: otpResult.error });
   }
-
-  if (entry.isUsed) {
-    return res.status(400).json({ error: 'Este código OTP ya fue utilizado. Solicite uno nuevo.' });
-  }
-
-  if (Date.now() > entry.expiresAt) {
-    otpStore.delete(cleanPhone);
-    return res.status(400).json({ error: 'El código OTP ha expirado. Solicite uno nuevo.' });
-  }
-
-  if (entry.attempts >= 3) {
-    otpStore.delete(cleanPhone);
-    return res.status(400).json({ error: 'Demasiados intentos fallidos. Código invalidado por seguridad.' });
-  }
-
-  // Cryptographic constant-time hash comparison
-  const candidateHash = hashOtpCode(String(code).trim(), cleanPhone);
-  const isMatch = crypto.timingSafeEqual(
-    Buffer.from(candidateHash, 'utf-8'),
-    Buffer.from(entry.hashedCode, 'utf-8')
-  );
-
-  if (!isMatch) {
-    entry.attempts++;
-    return res.status(400).json({ error: 'Código de verificación incorrecto.' });
-  }
-
-  // OTP verified successfully: mark used and delete to prevent replay attacks
-  entry.isUsed = true;
-  otpStore.delete(cleanPhone);
-  testSmsOutbox.delete(cleanPhone);
 
   // Find or create user with secure ID
   let user = Object.values(db.users).find(u => u.phoneNumber.replace(/[\s\-\(\)\+]/g, '') === cleanPhone);
@@ -4084,7 +4808,13 @@ app.post('/api/auth/otp/verify', (req, res) => {
         db.conversations['conv_group_general'].participantIds.push(id);
       }
     }
+    ensurePersonalSavedChat(user, db);
     walletService.getOrCreateWallet(id, 100);
+    saveDatabase(db);
+    broadcast({
+      type: 'user:new_registered',
+      data: { user: sanitizeUser(user) }
+    });
   } else {
     user.isOnline = true;
     user.lastSeen = Date.now();
@@ -4093,7 +4823,9 @@ app.post('/api/auth/otp/verify', (req, res) => {
       user.passwordHash = pwdCreds.hash;
       user.passwordSalt = pwdCreds.salt;
     }
+    ensureUserInCommunityAndSaved(user, db);
     walletService.getOrCreateWallet(user.id);
+    saveDatabase(db);
   }
 
   // Issue cryptographically secure 256-bit token & session
@@ -4186,6 +4918,7 @@ app.post('/api/auth/sessions/revoke', requireAuth, (req: AuthenticatedRequest, r
     if (sess) {
       sess.isRevoked = true;
       saveDatabase(db);
+      nakeicRepository.revokeSession(sessionId, authId).catch(() => {});
       return res.json({ success: true, message: 'Sesión revocada correctamente' });
     }
   }
@@ -4378,6 +5111,7 @@ app.patch('/api/users/:userId/privacy', requireAuth, (req: AuthenticatedRequest,
     disappearingDefaultSeconds: typeof disappearingDefaultSeconds === 'number' ? disappearingDefaultSeconds : current.disappearingDefaultSeconds
   };
   saveDatabase(db);
+  nakeicRepository.savePrivacySettings(userId, user.privacy).catch(() => {});
   res.json({ success: true, privacy: user.privacy });
 });
 
@@ -4760,9 +5494,9 @@ app.get('/api/conversations', requireAuth, (req: AuthenticatedRequest, res) => {
   if (req.query.userId && req.query.userId !== userId) {
     return res.status(403).json({ error: 'Acceso prohibido: no tienes permisos para consultar conversaciones ajenas' });
   }
-  const userConvs = Object.values(db.conversations).filter(c => 
-    c.participantIds.includes(userId) || c.isChannel || c.isBusiness || (c.isSavedMessages && c.participantIds.includes(userId))
-  );
+  const userConvs = Object.values(db.conversations)
+    .filter(c => c.participantIds.includes(userId) || c.isChannel || c.isBusiness || (c.isSavedMessages && c.participantIds.includes(userId)))
+    .map(c => serializeConversationForUser(c, userId));
   res.json(userConvs);
 });
 
@@ -4789,7 +5523,7 @@ app.post('/api/conversations', requireAuth, (req: AuthenticatedRequest, res) => 
       c.participantIds.includes(allParticipants[1])
     );
     if (existing) {
-      return res.json(existing);
+      return res.json(serializeConversationForUser(existing, effectiveCreatorId));
     }
   }
 
@@ -4821,14 +5555,30 @@ app.post('/api/conversations', requireAuth, (req: AuthenticatedRequest, res) => 
   db.conversations[convId] = newConv;
   db.messages[convId] = [];
   saveDatabase(db);
+  nakeicRepository.saveConversation({
+    id: newConv.id,
+    type: (newConv.type as 'direct' | 'group' | 'channel') || 'direct',
+    title: newConv.title,
+    avatarUrl: newConv.avatarUrl,
+    isChannel: newConv.isChannel,
+    isBusiness: newConv.isBusiness,
+    isSavedMessages: newConv.isSavedMessages,
+    isPinned: newConv.isPinned,
+    disappearingDurationSeconds: newConv.disappearingDurationSeconds,
+    lastMessageText: newConv.lastMessageText,
+    lastMessageTime: newConv.lastMessageTime,
+    createdAt: newConv.createdAt,
+    updatedAt: newConv.lastMessageTime || Date.now(),
+    participantIds: newConv.participantIds
+  }).catch(() => {});
 
-  // Broadcast to participants
-  broadcast({
+  // Broadcast to participants (serialized per participant so direct chat shows the OTHER person)
+  broadcastPerUser(allParticipants, (pid) => ({
     type: 'chat:conversation_created',
-    data: { conversation: newConv }
-  }, allParticipants);
+    data: { conversation: serializeConversationForUser(newConv, pid) }
+  }));
 
-  res.json(newConv);
+  res.json(serializeConversationForUser(newConv, effectiveCreatorId));
 });
 
 // Get messages for a conversation (Strictly Authenticated via requireAuth)
@@ -4972,6 +5722,7 @@ app.post('/api/messages', requireAuth, (req: AuthenticatedRequest, res) => {
     if (newMsg.text && newMsg.text.startsWith('/')) {
       handleBotCommand(conversationId, newMsg.text, effectiveSenderId);
     }
+    engagementService.recordActionProgress(effectiveSenderId, 'send_messages', 1);
   }
 
   res.status(201).json(newMsg);
@@ -5191,7 +5942,18 @@ app.post('/api/statuses', requireAuth, (req: AuthenticatedRequest, res) => {
   };
   db.statuses.unshift(newStatus);
   saveDatabase(db);
+  nakeicRepository.saveStatus({
+    id: newStatus.id,
+    userId: newStatus.userId,
+    mediaUrl: newStatus.mediaUrl,
+    textCaption: newStatus.textCaption,
+    bgHex: newStatus.bgHex,
+    privacy: newStatus.privacy || 'everyone',
+    createdAt: newStatus.timestamp,
+    expiresAt: newStatus.timestamp + 24 * 60 * 60 * 1000
+  }).catch(() => {});
   broadcast({ type: 'status:new', data: { status: newStatus } });
+  engagementService.recordActionProgress(user.id, 'view_or_post_status', 1);
   res.status(201).json({ success: true, status: newStatus });
 });
 
@@ -5226,6 +5988,7 @@ app.post('/api/statuses/:id/react', requireAuth, (req: AuthenticatedRequest, res
     type: 'status:reacted',
     data: { statusId: st.id, userId: reactor.id, userName: reactor.displayName, emoji: st.reactions[reactor.id], reactions: st.reactions }
   }, [st.userId]);
+  engagementService.recordActionProgress(reactor.id, 'view_or_post_status', 1);
   res.json({ success: true, status: st });
 });
 
@@ -5308,6 +6071,7 @@ app.post('/api/reports', requireAuth, (req: AuthenticatedRequest, res) => {
   db.reports.unshift(report);
   serverMetrics.totalReportsFiled++;
   saveDatabase(db);
+  nakeicRepository.saveReport(report).catch(() => {});
   res.status(201).json({ success: true, report });
 });
 
@@ -5426,6 +6190,177 @@ app.post('/api/wallet/withdraw', requireAuth, (req: AuthenticatedRequest, res) =
 });
 
 // ============================================================================
+// E2EE Public Key Bundles Directory & 60-Digit Safety Numbers API
+// ============================================================================
+function computeSafetyNumberFromHex(hexA: string, hexB: string): string {
+  const sorted = [hexA, hexB].sort().join(':NAKEIC_E2EE_V1:');
+  const digest = crypto.createHash('sha256').update(sorted).digest();
+  const blocks: string[] = [];
+  for (let i = 0; i < 12; i++) {
+    const a = digest[(i * 2) % digest.length];
+    const b = digest[(i * 2 + 1) % digest.length];
+    const c = digest[(i + 7) % digest.length];
+    const num = ((a << 16) | (b << 8) | c) % 100000;
+    blocks.push(String(num).padStart(5, '0'));
+  }
+  return blocks.join(' ');
+}
+
+app.post('/api/e2ee/keys/register', requireAuth, (req: AuthenticatedRequest, res) => {
+  const userId = req.user!.id;
+  const { identityPublicKey, signedPreKey, algorithm = 'ECDH-P256-HKDF-AES256GCM' } = req.body || {};
+  if (!identityPublicKey || typeof identityPublicKey !== 'string' || identityPublicKey.length < 24) {
+    return res.status(400).json({ error: 'identityPublicKey válido es obligatorio para registrar identidad E2EE.' });
+  }
+  const safetyFingerprint = crypto.createHash('sha256').update(identityPublicKey).digest('hex');
+  const bundle: E2eeKeyBundleRecord = {
+    userId,
+    algorithm: String(algorithm).slice(0, 64),
+    identityPublicKey: identityPublicKey.slice(0, 4096),
+    signedPreKey: signedPreKey ? String(signedPreKey).slice(0, 2048) : undefined,
+    safetyFingerprint,
+    updatedAt: Date.now()
+  };
+  if (!db.e2eeBundles) db.e2eeBundles = {};
+  db.e2eeBundles[userId] = bundle;
+  saveDatabase(db);
+  nakeicRepository.saveE2eeBundle(bundle).catch(() => {});
+  res.json({ success: true, bundle });
+});
+
+app.get('/api/e2ee/keys/:userId', requireAuth, (req: AuthenticatedRequest, res) => {
+  const targetId = req.params.userId;
+  const bundle = db.e2eeBundles?.[targetId];
+  if (!bundle) {
+    return res.status(404).json({ error: 'El usuario aún no ha publicado su clave pública E2EE.' });
+  }
+  res.json({ success: true, bundle });
+});
+
+app.post('/api/e2ee/safety-number', requireAuth, (req: AuthenticatedRequest, res) => {
+  const selfId = req.user!.id;
+  const { peerUserId } = req.body || {};
+  if (!peerUserId) return res.status(400).json({ error: 'peerUserId es requerido' });
+  const selfBundle = db.e2eeBundles?.[selfId];
+  const peerBundle = db.e2eeBundles?.[String(peerUserId)];
+  if (!selfBundle || !peerBundle) {
+    return res.status(404).json({
+      error: 'Ambos participantes deben registrar sus claves públicas ECDH P-256 para calcular el número de seguridad mutuo.',
+      selfRegistered: Boolean(selfBundle),
+      peerRegistered: Boolean(peerBundle)
+    });
+  }
+  const safetyNumber = computeSafetyNumberFromHex(selfBundle.safetyFingerprint, peerBundle.safetyFingerprint);
+  res.json({
+    success: true,
+    algorithm: 'ECDH-P256-HKDF-AES256GCM',
+    safetyNumber,
+    selfFingerprint: selfBundle.safetyFingerprint,
+    peerFingerprint: peerBundle.safetyFingerprint
+  });
+});
+
+// ============================================================================
+// Pulso Diario NAKEIC: Rachas, Misiones Diarias, XP/Niveles y Clasificación
+// ============================================================================
+app.get('/api/engagement/me', requireAuth, (req: AuthenticatedRequest, res) => {
+  const enriched = engagementService.buildEnrichedProfile(req.user!.id);
+  const wallet = walletService.getOrCreateWallet(req.user!.id);
+  res.json({ success: true, profile: enriched, wallet });
+});
+
+app.post('/api/engagement/checkin', requireAuth, (req: AuthenticatedRequest, res) => {
+  const userId = req.user!.id;
+  const check = engagementService.performDailyCheckIn(userId);
+  if (!check.success) {
+    return res.status(409).json({
+      success: false,
+      error: check.error,
+      code: check.code,
+      profile: engagementService.buildEnrichedProfile(userId),
+      wallet: walletService.getOrCreateWallet(userId)
+    });
+  }
+
+  const todayRef = `checkin:${userId}:${check.profile.lastCheckInDate}`;
+  const grant = walletService.grantEngagementReward({
+    userId,
+    coins: check.coinsGranted,
+    description: `Pulso Diario Día ${check.dayIndex} · Racha ${check.profile.streakDays}d (+${check.coinsGranted} Coins)`,
+    referenceId: todayRef
+  });
+
+  res.json({
+    success: true,
+    coinsGranted: check.coinsGranted,
+    xpGranted: check.xpGranted,
+    dayIndex: check.dayIndex,
+    profile: engagementService.buildEnrichedProfile(userId),
+    wallet: grant.wallet
+  });
+});
+
+app.post('/api/engagement/missions/claim', requireAuth, (req: AuthenticatedRequest, res) => {
+  const userId = req.user!.id;
+  const missionId = String(req.body?.missionId || '') as EngagementMissionKey;
+  if (!missionId) {
+    return res.status(400).json({ error: 'missionId es requerido' });
+  }
+  const claim = engagementService.claimMissionReward(userId, missionId);
+  if (!claim.success) {
+    return res.status(claim.code === 'NOT_FOUND' ? 404 : claim.code === 'ALREADY_CLAIMED' ? 409 : 400).json({
+      success: false,
+      error: claim.error,
+      code: claim.code,
+      profile: engagementService.buildEnrichedProfile(userId)
+    });
+  }
+
+  const missionRef = `mission:${userId}:${claim.profile.missionsDate}:${missionId}`;
+  const grant = walletService.grantEngagementReward({
+    userId,
+    coins: claim.coinsGranted,
+    description: `Misión diaria completada (${missionId}) (+${claim.coinsGranted} Coins)`,
+    referenceId: missionRef
+  });
+
+  res.json({
+    success: true,
+    coinsGranted: claim.coinsGranted,
+    xpGranted: claim.xpGranted,
+    profile: engagementService.buildEnrichedProfile(userId),
+    wallet: grant.wallet
+  });
+});
+
+app.get('/api/engagement/leaderboard', (_req, res) => {
+  const all = engagementService.getAllProfiles();
+  const entries = all
+    .filter((p) => Boolean(db.users[p.userId]))
+    .map((p) => {
+      const u = db.users[p.userId];
+      return {
+        userId: p.userId,
+        displayName: u.displayName,
+        username: u.username,
+        avatarUrl: u.avatarUrl,
+        xp: p.xp,
+        level: p.level,
+        tier: p.tier,
+        streakDays: p.streakDays,
+        bestStreak: p.bestStreak
+      };
+    })
+    .sort((a, b) => b.xp - a.xp || b.streakDays - a.streakDays)
+    .slice(0, 25);
+
+  res.json({
+    success: true,
+    leaderboard: entries
+  });
+});
+
+// ============================================================================
 // Observability: Health & Metrics Endpoints
 // ============================================================================
 app.get('/api/health', (_req, res) => {
@@ -5493,8 +6428,19 @@ async function startApp() {
     });
     app.use(vite.middlewares);
   } else {
-    app.use(express.static(path.join(__dirname, 'dist')));
+    app.use(express.static(path.join(__dirname, 'dist'), {
+      setHeaders: (res, filePath) => {
+        if (filePath.endsWith('index.html') || filePath.endsWith('sw.js')) {
+          res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+          res.setHeader('Pragma', 'no-cache');
+          res.setHeader('Expires', '0');
+        }
+      }
+    }));
     app.get('*', (req, res) => {
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+      res.setHeader('Pragma', 'no-cache');
+      res.setHeader('Expires', '0');
       res.sendFile(path.join(__dirname, 'dist', 'index.html'));
     });
   }

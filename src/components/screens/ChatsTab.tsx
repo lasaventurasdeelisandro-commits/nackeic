@@ -25,23 +25,35 @@ import {
   Tag,
   CheckCircle2,
   Sparkles,
-  Video
+  Video,
+  Flame,
+  Coins,
+  Users
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
-import { Conversation, ChatLabelType } from '../../types';
-import { BUSINESS_LABELS } from '../../data/mockData';
+import { Conversation, EngagementProfile } from '../../types';
+import { BUSINESS_LABELS } from '../../data/appConfig';
 import { BusinessHubModal } from '../modals/BusinessHubModal';
+import { PulsoModal } from '../modals/PulsoModal';
 import { LiveFeedView } from '../live/LiveFeedView';
-import { liveService } from '../../services/liveService';
+import { soundEffects } from '../../services/soundEffects';
 
 type ChatFolder = 'all' | 'unread' | 'business' | 'groups' | 'live' | 'channels' | 'saved' | 'vip' | 'archived';
 
 export const ChatsTab: React.FC = () => {
   const {
     conversations,
+    contacts,
+    statuses,
+    activeLiveRooms,
+    pendingLiveNav,
+    clearPendingLiveNav,
     theme,
     currentUser,
+    setActiveTab,
     setActiveConversationId,
+    createConversation,
+    sendMessage,
     setIsNewChatModalOpen,
     setIsNewGroupModalOpen,
     toggleArchiveConversation,
@@ -59,21 +71,37 @@ export const ChatsTab: React.FC = () => {
     message: { id: string; senderName: string; text: string; timestamp: number };
   }>>([]);
   const [requestedRoomId, setRequestedRoomId] = useState<string | null>(null);
+  const [requestedLiveSetup, setRequestedLiveSetup] = useState<boolean>(false);
   const [activeFilter, setActiveFilter] = useState<ChatFolder>('all');
   const [selectedConvMenu, setSelectedConvMenu] = useState<Conversation | null>(null);
   const [confirmDeleteConv, setConfirmDeleteConv] = useState<Conversation | null>(null);
   const [confirmClearConv, setConfirmClearConv] = useState<Conversation | null>(null);
   const [isBusinessModalOpen, setIsBusinessModalOpen] = useState(false);
-  const [liveCount, setLiveCount] = useState<number>(0);
+  const [isPulsoOpen, setIsPulsoOpen] = useState(false);
+  const [pulsoProfile, setPulsoProfile] = useState<EngagementProfile | null>(null);
+  const [pulsoCoins, setPulsoCoins] = useState<number | null>(null);
+  const [liveCountOverride, setLiveCountOverride] = useState<number | null>(null);
   const isDark = theme.mode === 'dark' || (theme.mode === 'system' && true);
+  const liveCount = liveCountOverride !== null ? liveCountOverride : activeLiveRooms.length;
+
+  useEffect(() => {
+    setLiveCountOverride(activeLiveRooms.length);
+  }, [activeLiveRooms.length]);
+
+  useEffect(() => {
+    if (!pendingLiveNav) return;
+    setActiveFilter('live');
+    setRequestedRoomId(pendingLiveNav.roomId || null);
+    setRequestedLiveSetup(Boolean(pendingLiveNav.startBroadcast));
+    clearPendingLiveNav();
+  }, [pendingLiveNav, clearPendingLiveNav]);
 
   useEffect(() => {
     const onOpenLive = (e: Event) => {
-      const custom = e as CustomEvent<{ roomId?: string }>;
+      const custom = e as CustomEvent<{ roomId?: string; startBroadcast?: boolean }>;
       setActiveFilter('live');
-      if (custom.detail?.roomId) {
-        setRequestedRoomId(custom.detail.roomId);
-      }
+      setRequestedRoomId(custom.detail?.roomId || null);
+      setRequestedLiveSetup(Boolean(custom.detail?.startBroadcast));
     };
     window.addEventListener('nakeic:open_live_room', onOpenLive);
     return () => window.removeEventListener('nakeic:open_live_room', onOpenLive);
@@ -102,24 +130,42 @@ export const ChatsTab: React.FC = () => {
   }, [searchQuery, activeFilter]);
 
   useEffect(() => {
-    liveService.connect();
-    const unsub = liveService.on('live:rooms_list', (d) => {
-      if (Array.isArray(d?.rooms)) {
-        setLiveCount(d.rooms.length);
-      }
-    });
-    fetch('/api/live/rooms')
-      .then(r => (r.ok ? r.json() : null))
-      .then(data => {
-        if (typeof data?.totalActive === 'number') {
-          setLiveCount(data.totalActive);
-        }
-      })
-      .catch(() => {});
-    return () => {
-      unsub();
-    };
+    const tk = localStorage.getItem('nakeic_auth_token');
+    if (tk) {
+      fetch('/api/engagement/me', { headers: { Authorization: `Bearer ${tk}` } })
+        .then(r => (r.ok ? r.json() : null))
+        .then(d => {
+          if (d?.profile) setPulsoProfile(d.profile);
+          if (typeof d?.wallet?.coinsBalance === 'number') setPulsoCoins(d.wallet.coinsBalance);
+        })
+        .catch(() => {});
+    }
   }, []);
+
+  const handleQuickCheckIn = async (e: React.MouseEvent) => {
+    e.stopPropagation();
+    const tk = localStorage.getItem('nakeic_auth_token');
+    if (!tk) {
+      setIsPulsoOpen(true);
+      return;
+    }
+    try {
+      const res = await fetch('/api/engagement/checkin', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${tk}` }
+      });
+      if (res.ok) {
+        const d = await res.json();
+        soundEffects.playCheckInSuccess();
+        if (d.profile) setPulsoProfile(d.profile);
+        if (typeof d?.wallet?.coinsBalance === 'number') setPulsoCoins(d.wallet.coinsBalance);
+      } else {
+        setIsPulsoOpen(true);
+      }
+    } catch {
+      setIsPulsoOpen(true);
+    }
+  };
 
   const archivedCount = conversations.filter(c => c.isArchived).length;
   const unreadCount = conversations.filter(c => (c.unreadCount || 0) > 0).length;
@@ -135,8 +181,8 @@ export const ChatsTab: React.FC = () => {
     }
 
     const matchesSearch =
-      c.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      (c.lastMessage && c.lastMessage.text?.toLowerCase().includes(searchQuery.toLowerCase()));
+      (c.title || '').toLowerCase().includes(searchQuery.toLowerCase()) ||
+      (c.lastMessage && (c.lastMessage.text || '').toLowerCase().includes(searchQuery.toLowerCase()));
 
     if (!matchesSearch) return false;
 
@@ -202,7 +248,7 @@ export const ChatsTab: React.FC = () => {
           {/* WhatsApp Business Hub & Catalog Trigger Button */}
           <button
             onClick={() => setIsBusinessModalOpen(true)}
-            title="Herramientas de Empresa & Catálogo (WhatsApp Business)"
+            title="Herramientas de Empresa & Catálogo NAKEIC Business"
             className="flex items-center gap-1.5 px-3 py-2 rounded-2xl bg-gradient-to-r from-emerald-500/20 to-teal-500/20 hover:from-emerald-500/30 hover:to-teal-500/30 text-emerald-400 border border-emerald-500/40 text-xs font-black transition-all cursor-pointer shadow-sm active:scale-95 shrink-0"
           >
             <Briefcase className="w-4 h-4 text-emerald-400" />
@@ -236,13 +282,18 @@ export const ChatsTab: React.FC = () => {
                     ? 'bg-rose-600 text-white shadow-md shadow-rose-600/25'
                     : 'bg-gradient-to-r from-cyan-500 to-blue-600 text-white shadow-md shadow-cyan-500/20'
                   : isLiveFolder
-                  ? 'bg-rose-500/15 hover:bg-rose-500/25 text-rose-400 border border-rose-500/30'
+                  ? liveCount > 0
+                    ? 'bg-rose-600/25 hover:bg-rose-600/35 text-rose-300 border border-rose-500/50 animate-pulse'
+                    : 'bg-rose-500/15 hover:bg-rose-500/25 text-rose-400 border border-rose-500/30'
                   : 'bg-white/5 hover:bg-white/10 text-slate-400 hover:text-white'
               }`}
             >
               {isLiveFolder && (
                 liveCount > 0 ? (
-                  <span className={`w-2 h-2 rounded-full ${isActive ? 'bg-white' : 'bg-rose-500'} animate-pulse`} />
+                  <span className="relative flex h-2 w-2">
+                    <span className={`animate-ping absolute inline-flex h-full w-full rounded-full ${isActive ? 'bg-white' : 'bg-rose-400'} opacity-85`} />
+                    <span className={`relative inline-flex rounded-full h-2 w-2 ${isActive ? 'bg-white' : 'bg-rose-500'}`} />
+                  </span>
                 ) : (
                   <Video className="w-3.5 h-3.5" />
                 )
@@ -266,6 +317,173 @@ export const ChatsTab: React.FC = () => {
         })}
       </div>
 
+      {/* Pulso Diario & Historias / En Vivo Strip (compact retention bar above conversations) */}
+      {activeFilter !== 'live' && !searchQuery.trim() && (
+        <div className="px-3 pb-2 space-y-2 shrink-0">
+          <div
+            onClick={() => setIsPulsoOpen(true)}
+            role="button"
+            tabIndex={0}
+            className="w-full px-3.5 py-2 rounded-2xl border flex items-center justify-between gap-2 cursor-pointer transition-colors hover:bg-white/10"
+            style={{
+              backgroundColor: isDark ? 'rgba(255,255,255,0.04)' : '#F8FAFC',
+              borderColor: isDark ? 'rgba(255,255,255,0.08)' : '#E2E8F0'
+            }}
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <Flame className="w-4 h-4 text-amber-400 shrink-0" />
+              <div className="min-w-0">
+                <p className="text-xs font-bold truncate" style={{ color: isDark ? '#F8FAFC' : '#0F172A' }}>
+                  {pulsoProfile
+                    ? `Racha ${pulsoProfile.streakDays}d · ${pulsoProfile.tier} Nv.${pulsoProfile.level}`
+                    : 'Pulso Diario NAKEIC'}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              {pulsoCoins !== null && (
+                <span className="text-[11px] font-bold text-amber-400 flex items-center gap-1 tabular-nums">
+                  <Coins className="w-3.5 h-3.5" />
+                  {pulsoCoins}
+                </span>
+              )}
+              {pulsoProfile?.canCheckInToday ? (
+                <button
+                  onClick={handleQuickCheckIn}
+                  className="px-2.5 py-1 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-[11px] font-extrabold cursor-pointer"
+                >
+                  +{pulsoProfile.nextCheckInReward.coins} Coins
+                </button>
+              ) : (
+                <span className="text-[11px] font-semibold text-cyan-400">
+                  Misiones ›
+                </span>
+              )}
+            </div>
+          </div>
+
+          {(activeLiveRooms.length > 0 || statuses.length > 0) && activeFilter === 'all' && (
+            <div className="flex items-center gap-2.5 overflow-x-auto no-scrollbar py-0.5">
+              {activeLiveRooms.slice(0, 6).map(room => (
+                <button
+                  key={room.id}
+                  onClick={() => {
+                    setRequestedRoomId(room.id);
+                    setActiveFilter('live');
+                  }}
+                  className="flex flex-col items-center gap-1 shrink-0 w-14 cursor-pointer group"
+                >
+                  <div className="relative p-0.5 rounded-full bg-gradient-to-tr from-rose-500 to-amber-400">
+                    <img
+                      src={room.hostAvatar}
+                      alt={room.hostName}
+                      className="w-11 h-11 rounded-full object-cover border-2 border-slate-950 group-hover:scale-105 transition-transform"
+                    />
+                    <span className="absolute -bottom-1 left-1/2 -translate-x-1/2 px-1.5 rounded-md bg-rose-600 text-[8px] font-black text-white uppercase tracking-wider">
+                      LIVE
+                    </span>
+                  </div>
+                  <span className="text-[10px] font-semibold text-slate-300 truncate w-full text-center">
+                    {(room.hostName || 'LIVE').split(' ')[0]}
+                  </span>
+                </button>
+              ))}
+
+              {statuses.slice(0, 8).map(st => (
+                <button
+                  key={st.id}
+                  onClick={() => setActiveTab('status')}
+                  className="flex flex-col items-center gap-1 shrink-0 w-14 cursor-pointer group"
+                >
+                  <div
+                    className={`p-0.5 rounded-full ${
+                      st.isViewed
+                        ? 'bg-slate-600'
+                        : 'bg-gradient-to-tr from-cyan-400 to-emerald-400'
+                    }`}
+                  >
+                    <img
+                      src={st.userAvatar}
+                      alt={st.userName}
+                      className="w-11 h-11 rounded-full object-cover border-2 border-slate-950 group-hover:scale-105 transition-transform"
+                    />
+                  </div>
+                  <span className="text-[10px] font-medium text-slate-400 truncate w-full text-center">
+                    {(st.userName || 'Usuario').split(' ')[0]}
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Real People Quick-Connect Strip (Always lets real users discover & connect with 1 tap) */}
+      {activeFilter === 'all' && !searchQuery.trim() && contacts.length > 0 && (
+        <div className="px-3 pb-2 shrink-0">
+          <div className="flex items-center justify-between px-1 mb-1.5">
+            <div className="flex items-center gap-1.5">
+              <Users className="w-3.5 h-3.5 text-cyan-400" />
+              <span className="text-[11px] font-bold text-slate-300">
+                Personas en NAKEIC ({contacts.filter(c => c.isOnline).length} en línea · {contacts.length})
+              </span>
+            </div>
+            <button
+              onClick={() => setIsNewChatModalOpen(true)}
+              className="text-[11px] font-bold text-cyan-400 hover:text-cyan-300 cursor-pointer"
+            >
+              Conectar ›
+            </button>
+          </div>
+          <div className="flex items-center gap-2.5 overflow-x-auto no-scrollbar py-0.5">
+            {[...contacts]
+              .sort((a, b) => Number(Boolean(b.isOnline)) - Number(Boolean(a.isOnline)))
+              .slice(0, 12)
+              .map(person => {
+                const liveRoom = activeLiveRooms.find(r => r.hostId === person.id);
+                return (
+                  <button
+                    key={person.id}
+                    onClick={() => {
+                      if (liveRoom) {
+                        setRequestedRoomId(liveRoom.id);
+                        setActiveFilter('live');
+                      } else {
+                        createConversation(person).catch(() => {});
+                      }
+                    }}
+                    title={liveRoom ? `Ver En Vivo de ${person.name}` : `Chatear con ${person.name}`}
+                    className="flex flex-col items-center gap-1 shrink-0 w-14 cursor-pointer group"
+                  >
+                    <div className={`relative p-0.5 rounded-full ${liveRoom ? 'bg-gradient-to-tr from-rose-500 to-amber-400' : ''}`}>
+                      <img
+                        src={person.avatarUrl}
+                        alt={person.name}
+                        className="w-11 h-11 rounded-full object-cover border-2 border-slate-900 group-hover:scale-105 transition-transform"
+                      />
+                      {liveRoom ? (
+                        <span className="absolute -bottom-1 left-1/2 -translate-x-1/2 px-1.5 rounded-md bg-rose-600 text-[8px] font-black text-white uppercase tracking-wider">
+                          LIVE
+                        </span>
+                      ) : (
+                        <span
+                          className={`absolute bottom-0 right-0 w-3 h-3 rounded-full border-2 border-slate-900 ${
+                            person.isOnline ? 'bg-emerald-400' : 'bg-slate-500'
+                          }`}
+                        />
+                      )}
+                    </div>
+                    <span className="text-[10px] font-semibold text-slate-300 truncate w-full text-center">
+                      {(person.name || 'Usuario').split(' ')[0]}
+                    </span>
+                  </button>
+                );
+              })}
+          </div>
+        </div>
+      )}
+
       {/* WhatsApp Archived banner row if any archived and not currently in archived/live filter */}
       {archivedCount > 0 && activeFilter !== 'archived' && activeFilter !== 'live' && (
         <button
@@ -285,9 +503,11 @@ export const ChatsTab: React.FC = () => {
       {activeFilter === 'live' ? (
         <LiveFeedView
           initialRoomId={requestedRoomId || undefined}
-          onCountChange={setLiveCount}
+          initialStartBroadcast={requestedLiveSetup}
+          onCountChange={setLiveCountOverride}
           onExitToChats={() => {
             setRequestedRoomId(null);
+            setRequestedLiveSetup(false);
             setActiveFilter('all');
           }}
         />
@@ -352,9 +572,18 @@ export const ChatsTab: React.FC = () => {
                             <Check className="w-2.5 h-2.5 stroke-[3]" />
                           </span>
                         )}
-                        {!conv.isGroup && !conv.isSavedMessages && !conv.isChannel && (
-                          <span className="absolute bottom-0 right-0 w-3.5 h-3.5 rounded-full bg-emerald-500 border-2 border-slate-900 shadow-sm" />
-                        )}
+                        {!conv.isGroup && !conv.isSavedMessages && !conv.isChannel && (() => {
+                          const otherId = (conv.memberIds || []).find(id => id !== currentUser.id);
+                          const peer = otherId ? contacts.find(c => c.id === otherId) : undefined;
+                          const peerOnline = Boolean(peer?.isOnline);
+                          return (
+                            <span
+                              className={`absolute bottom-0 right-0 w-3.5 h-3.5 rounded-full border-2 border-slate-900 shadow-sm ${
+                                peerOnline ? 'bg-emerald-500' : 'bg-slate-500'
+                              }`}
+                            />
+                          );
+                        })()}
                       </>
                     )}
                   </div>
@@ -703,8 +932,27 @@ export const ChatsTab: React.FC = () => {
         isOpen={isBusinessModalOpen}
         onClose={() => setIsBusinessModalOpen(false)}
         onSendProductToChat={(product) => {
+          const targetConv =
+            conversations.find(c => !c.isSavedMessages && c.id === 'conv_group_general') ||
+            conversations.find(c => !c.isSavedMessages) ||
+            conversations[0];
           setIsBusinessModalOpen(false);
-          setActiveConversationId('conv_business_store');
+          if (targetConv) {
+            sendMessage(targetConv.id, `🛍️ ${product.title} · ${product.price}`, 'text', { productCard: product });
+            setActiveConversationId(targetConv.id);
+          } else {
+            setIsNewChatModalOpen(true);
+          }
+        }}
+      />
+
+      {/* Pulso Diario Modal (Streaks, Missions, Ranks & Leaderboard) */}
+      <PulsoModal
+        isOpen={isPulsoOpen}
+        onClose={() => setIsPulsoOpen(false)}
+        onProfileUpdated={(p, w) => {
+          if (p) setPulsoProfile(p);
+          if (typeof w?.coinsBalance === 'number') setPulsoCoins(w.coinsBalance);
         }}
       />
     </div>

@@ -634,23 +634,40 @@ async function runRealFlowAudit() {
     });
   }
 
-  // --- PRUEBA 9: Flujo de Seguridad OTP (Sin fugas, Anti-Replay, Hash SHA-256) ---
+  // --- PRUEBA 9: Flujo de Seguridad OTP (Sin simulaciones, Sin fugas, Anti-Replay, Hash SHA-256) ---
   try {
     const testPhone = '+52 55 7788 9900';
+    const ephemeralToken = fs.existsSync('.test_ephemeral_token')
+      ? fs.readFileSync('.test_ephemeral_token', 'utf-8').trim()
+      : (process.env.INTERNAL_TEST_SECRET || '');
+
+    // Check provider configuration: if unconfigured, public call MUST fail honestly with 503 (never simulate!)
+    const provRes = await fetch(`${BASE_URL}/api/auth/otp/providers`);
+    const provData = await provRes.json();
+    if (!provData.smsConfigured) {
+      const publicNoSimRes = await fetch(`${BASE_URL}/api/auth/otp/send`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ phoneNumber: testPhone })
+      });
+      if (publicNoSimRes.status !== 503) {
+        throw new Error(`Sin proveedor SMS configurado, /api/auth/otp/send público debe retornar 503 (cero simulaciones), recibido: ${publicNoSimRes.status}`);
+      }
+    }
+
     const otpSendRes = await fetch(`${BASE_URL}/api/auth/otp/send`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'x-nakeic-internal-key': ephemeralToken
+      },
       body: JSON.stringify({ phoneNumber: testPhone })
     });
     const otpSend = await otpSendRes.json();
 
     if (!otpSend.success || (otpSend as any).debugCode !== undefined) {
-      throw new Error(`Inseguro o fallido: debugCode no debe estar en respuesta pública`);
+      throw new Error(`Inseguro o fallido: debugCode no debe estar en respuesta`);
     }
-
-    const ephemeralToken = fs.existsSync('.test_ephemeral_token')
-      ? fs.readFileSync('.test_ephemeral_token', 'utf-8').trim()
-      : (process.env.INTERNAL_TEST_SECRET || '');
 
     // 0. Probar rechazo con token de prueba erróneo
     const unauthorizedOutboxRes = await fetch(`${BASE_URL}/api/internal/test-sms-outbox`, {
@@ -868,7 +885,7 @@ async function runRealFlowAudit() {
       body: JSON.stringify({
         creatorId: userBId,
         type: 'direct',
-        participantIds: [userBId, 'user_carlos']
+        participantIds: [userBId, 'user_isolated_partner']
       })
     });
     const isolatedConv = await isolatedConvRes.json();
@@ -977,7 +994,7 @@ async function runRealFlowAudit() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         userId: userAId,
-        phoneNumbers: ['+52 55 1234 5678', '+34 612 345 678']
+        phoneNumbers: [userBPhone]
       })
     });
     const syncData = await syncRes.json();
@@ -988,7 +1005,7 @@ async function runRealFlowAudit() {
         'Content-Type': 'application/json',
         'Authorization': `Bearer ${userAToken}`
       },
-      body: JSON.stringify({ targetUserId: 'user_carlos' })
+      body: JSON.stringify({ targetUserId: userBId })
     });
     const blockData = await blockRes.json();
 
@@ -998,7 +1015,7 @@ async function runRealFlowAudit() {
         'Content-Type': 'application/json',
         'Authorization': `Bearer ${userAToken}`
       },
-      body: JSON.stringify({ targetUserId: 'user_carlos' })
+      body: JSON.stringify({ targetUserId: userBId })
     });
     const unblockData = await unblockRes.json();
 

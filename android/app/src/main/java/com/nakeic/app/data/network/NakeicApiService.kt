@@ -1,10 +1,14 @@
 package com.nakeic.app.data.network
 
 import com.nakeic.app.domain.model.CoinPackage
+import com.nakeic.app.domain.model.EngagementLeaderboardEntry
+import com.nakeic.app.domain.model.EngagementProfile
 import com.nakeic.app.domain.model.LiveBattle
+import com.nakeic.app.domain.model.LiveCoinDrop
 import com.nakeic.app.domain.model.LiveGift
 import com.nakeic.app.domain.model.LiveHistoryItem
 import com.nakeic.app.domain.model.LiveModerationLog
+import com.nakeic.app.domain.model.LivePoll
 import com.nakeic.app.domain.model.LiveRoom
 import com.nakeic.app.domain.model.PayoutRequest
 import com.nakeic.app.domain.model.WalletAccount
@@ -21,13 +25,36 @@ import retrofit2.http.Path
 import retrofit2.http.Query
 import java.util.concurrent.TimeUnit
 
-data class OtpSendRequest(val phoneNumber: String)
-data class OtpSendResponse(val success: Boolean, val message: String? = null, val expiresInSeconds: Int = 300)
+data class OtpProvidersResponse(
+    val success: Boolean = true,
+    val smsConfigured: Boolean = false,
+    val emailConfigured: Boolean = false,
+    val activeSmsProvider: String? = null,
+    val activeEmailProvider: String? = null
+)
+
+data class OtpSendRequest(
+    val phoneNumber: String,
+    val email: String? = null,
+    val channel: String = "sms"
+)
+data class OtpSendResponse(
+    val success: Boolean,
+    val message: String? = null,
+    val deliveryChannel: String? = null,
+    val deliveredExternally: Boolean = false,
+    val destinationMasked: String? = null,
+    val expiresInSeconds: Int = 300,
+    val resendAfterSeconds: Int = 60,
+    val code: String? = null,
+    val error: String? = null
+)
 
 data class LoginOtpRequest(val phoneNumber: String, val otpCode: String, val deviceName: String = "NAKEIC Android")
 data class PasswordLoginRequest(val phoneNumber: String, val password: String, val deviceName: String = "NAKEIC Android")
 data class RegisterRequest(
     val phoneNumber: String,
+    val email: String? = null,
     val otpCode: String,
     val displayName: String,
     val username: String,
@@ -90,6 +117,37 @@ data class RtcConfigWrapper(
 )
 data class RtcConfigResponse(val success: Boolean = true, val rtcConfig: RtcConfigWrapper? = null)
 
+data class EngagementMeResponse(
+    val success: Boolean = true,
+    val profile: EngagementProfile? = null,
+    val wallet: WalletAccount? = null
+)
+data class EngagementRewardResponse(
+    val success: Boolean = true,
+    val coinsGranted: Int = 0,
+    val xpGranted: Int = 0,
+    val dayIndex: Int = 1,
+    val profile: EngagementProfile? = null,
+    val wallet: WalletAccount? = null,
+    val error: String? = null
+)
+data class ClaimMissionRequest(val missionId: String)
+data class EngagementLeaderboardResponse(
+    val success: Boolean = true,
+    val leaderboard: List<EngagementLeaderboardEntry> = emptyList()
+)
+data class CreatePollRequest(val question: String, val options: List<String>, val durationSeconds: Int = 90)
+data class VotePollRequest(val optionId: String)
+data class LivePollResponse(val success: Boolean = true, val poll: LivePoll? = null, val error: String? = null)
+data class CreateDropRequest(val totalCoins: Int, val slots: Int = 5)
+data class LiveDropResponse(
+    val success: Boolean = true,
+    val coinsWon: Int = 0,
+    val drop: LiveCoinDrop? = null,
+    val wallet: WalletAccount? = null,
+    val error: String? = null
+)
+
 /**
  * NakeicApiService
  * Interfaz Retrofit 2 oficial contra el backend Node.js/TypeScript de NAKEIC.
@@ -97,6 +155,9 @@ data class RtcConfigResponse(val success: Boolean = true, val rtcConfig: RtcConf
 interface NakeicApiService {
 
     // --- Autenticación verificada (OTP + Contraseña + Recuperación) ---
+    @GET("/api/auth/otp/providers")
+    suspend fun getOtpProviders(): Response<OtpProvidersResponse>
+
     @POST("/api/auth/otp/send")
     suspend fun sendOtp(@Body req: OtpSendRequest): Response<OtpSendResponse>
 
@@ -194,6 +255,71 @@ interface NakeicApiService {
         @Header("Authorization") bearer: String,
         @Body req: WithdrawRequest
     ): Response<GenericSuccessResponse>
+
+    // --- Directorio E2EE y Números de Seguridad ---
+    @POST("/api/e2ee/keys/register")
+    suspend fun registerE2eeKeys(
+        @Header("Authorization") bearer: String,
+        @Body req: E2eeKeyRegisterRequest
+    ): Response<E2eeBundleResponse>
+
+    @GET("/api/e2ee/keys/{userId}")
+    suspend fun getPeerE2eeBundle(
+        @Header("Authorization") bearer: String,
+        @Path("userId") userId: String
+    ): Response<E2eeBundleResponse>
+
+    @POST("/api/e2ee/safety-number")
+    suspend fun verifySafetyNumber(
+        @Header("Authorization") bearer: String,
+        @Body req: SafetyNumberRequest
+    ): Response<SafetyNumberResponse>
+
+    // --- Pulso Diario NAKEIC: Rachas, Misiones Diarias y Clasificación ---
+    @GET("/api/engagement/me")
+    suspend fun getEngagementProfile(@Header("Authorization") bearer: String): Response<EngagementMeResponse>
+
+    @POST("/api/engagement/checkin")
+    suspend fun claimDailyCheckIn(@Header("Authorization") bearer: String): Response<EngagementRewardResponse>
+
+    @POST("/api/engagement/missions/claim")
+    suspend fun claimDailyMission(
+        @Header("Authorization") bearer: String,
+        @Body req: ClaimMissionRequest
+    ): Response<EngagementRewardResponse>
+
+    @GET("/api/engagement/leaderboard")
+    suspend fun getEngagementLeaderboard(): Response<EngagementLeaderboardResponse>
+
+    // --- Encuestas y Cofres Sorpresa en NAKEIC LIVE ---
+    @POST("/api/live/{roomId}/polls")
+    suspend fun createLivePoll(
+        @Header("Authorization") bearer: String,
+        @Path("roomId") roomId: String,
+        @Body req: CreatePollRequest
+    ): Response<LivePollResponse>
+
+    @POST("/api/live/{roomId}/polls/{pollId}/vote")
+    suspend fun voteLivePoll(
+        @Header("Authorization") bearer: String,
+        @Path("roomId") roomId: String,
+        @Path("pollId") pollId: String,
+        @Body req: VotePollRequest
+    ): Response<LivePollResponse>
+
+    @POST("/api/live/{roomId}/drops")
+    suspend fun createLiveDrop(
+        @Header("Authorization") bearer: String,
+        @Path("roomId") roomId: String,
+        @Body req: CreateDropRequest
+    ): Response<LiveDropResponse>
+
+    @POST("/api/live/{roomId}/drops/{dropId}/claim")
+    suspend fun claimLiveDrop(
+        @Header("Authorization") bearer: String,
+        @Path("roomId") roomId: String,
+        @Path("dropId") dropId: String
+    ): Response<LiveDropResponse>
 }
 
 object NakeicApiClient {

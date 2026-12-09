@@ -230,6 +230,11 @@ data class LiveRoom(
     val giftsCount: Int = 0,
     val earnedCoins: Int = 0,
     val followersCount: Int = 0,
+    val hypeScore: Int = 0,
+    val hypeGoal: Int = 100,
+    val hypeLevel: Int = 1,
+    val activePoll: LivePoll? = null,
+    val activeDrop: LiveCoinDrop? = null,
     val isAudioMuted: Boolean = false,
     val isVideoPaused: Boolean = false,
     val coHosts: List<LiveCoHost> = emptyList(),
@@ -317,3 +322,121 @@ data class PayoutRequest(
     val kycVerified: Boolean,
     val createdAt: Long
 )
+
+data class E2eeKeyBundle(
+    val userId: String,
+    val algorithm: String,
+    val identityPublicKey: String,
+    val signedPreKey: String? = null,
+    val safetyFingerprint: String,
+    val updatedAt: Long
+)
+
+data class E2eeKeyRegisterRequest(
+    val identityPublicKey: String,
+    val signedPreKey: String? = null,
+    val algorithm: String = "ECDH-P256-HKDF-AES256GCM"
+)
+
+data class E2eeBundleResponse(
+    val success: Boolean,
+    val bundle: E2eeKeyBundle? = null
+)
+
+data class SafetyNumberRequest(
+    val peerUserId: String
+)
+
+data class SafetyNumberResponse(
+    val success: Boolean,
+    val algorithm: String? = null,
+    val safetyNumber: String? = null,
+    val selfFingerprint: String? = null,
+    val peerFingerprint: String? = null
+)
+
+// =========================================================================
+// PULSO DIARIO, RACHAS, MISIONES, ENCUESTAS Y COFRES EN VIVO
+// =========================================================================
+
+data class LivePollOption(
+    val id: String,
+    val text: String,
+    val votes: Int = 0
+)
+
+data class LivePoll(
+    val id: String,
+    val roomId: String,
+    val hostId: String,
+    val question: String,
+    val status: String = "active",
+    val totalVotes: Int = 0,
+    val createdAt: Long = 0L,
+    val closesAt: Long = 0L,
+    val options: List<LivePollOption> = emptyList()
+)
+
+data class LiveCoinDrop(
+    val id: String,
+    val roomId: String,
+    val sponsorUserId: String,
+    val sponsorName: String,
+    val totalCoins: Int,
+    val remainingCoins: Int,
+    val totalSlots: Int,
+    val claimedCount: Int = 0,
+    val claimedUserIds: List<String> = emptyList(),
+    val status: String = "active",
+    val createdAt: Long = 0L,
+    val expiresAt: Long = 0L
+)
+
+data class EngagementMission(
+    val id: String,
+    val title: String,
+    val description: String,
+    val target: Int,
+    val progress: Int,
+    val rewardCoins: Int,
+    val rewardXp: Int,
+    val claimed: Boolean = false
+)
+
+data class NextCheckInReward(
+    val dayIndex: Int,
+    val coins: Int,
+    val xp: Int,
+    val alreadyClaimedToday: Boolean = false
+)
+
+data class EngagementProfile(
+    val userId: String,
+    val streakDays: Int = 0,
+    val bestStreak: Int = 0,
+    val lastCheckInDate: String? = null,
+    val xp: Int = 0,
+    val level: Int = 1,
+    val tier: String = "Explorador",
+    val totalCheckIns: Int = 0,
+    val missionsDate: String = "",
+    val missions: List<EngagementMission> = emptyList(),
+    val currentLevelBaseXp: Int = 0,
+    val nextLevelXp: Int = 100,
+    val canCheckInToday: Boolean = true,
+    val nextCheckInReward: NextCheckInReward? = null,
+    val streakScheduleCoins: List<Int> = emptyList()
+)
+
+data class EngagementLeaderboardEntry(
+    val userId: String,
+    val displayName: String,
+    val username: String,
+    val avatarUrl: String = "",
+    val xp: Int = 0,
+    val level: Int = 1,
+    val tier: String = "Explorador",
+    val streakDays: Int = 0,
+    val bestStreak: Int = 0
+)
+

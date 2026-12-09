@@ -17,15 +17,19 @@ import { useApp } from '../../context/AppContext';
 import { CallRecord } from '../../types';
 
 export const CallsTab: React.FC = () => {
-  const { calls, theme, startCall } = useApp();
+  const { calls, contacts, theme, startCall, currentUser } = useApp();
   const isDark = theme.mode === 'dark' || (theme.mode === 'system' && true);
   const [showLinkModal, setShowLinkModal] = useState(false);
   const [copied, setCopied] = useState(false);
 
-  const callLink = 'https://nakeic.chat/call/room-e2ee-' + Math.random().toString(36).substring(7);
+  const callLink =
+    typeof window !== 'undefined'
+      ? `${window.location.origin}/?connect=${encodeURIComponent(currentUser.id)}`
+      : '';
 
   const handleCopyLink = () => {
-    navigator.clipboard.writeText(callLink);
+    if (!callLink) return;
+    navigator.clipboard?.writeText?.(callLink);
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
   };
@@ -78,8 +82,57 @@ export const CallsTab: React.FC = () => {
       {/* Call list */}
       <div className="flex-1 overflow-y-auto space-y-1">
         {calls.length === 0 ? (
-          <div className="text-center py-16 text-slate-400 text-xs">
-            Sin llamadas recientes
+          <div className="py-6 space-y-2">
+            <p className="text-center text-slate-400 text-xs mb-3">
+              {contacts.length > 0 ? 'Llama directo a cualquier persona conectada' : 'Sin llamadas recientes'}
+            </p>
+            {contacts.map(c => (
+              <div
+                key={c.id}
+                className="flex items-center justify-between p-2.5 rounded-2xl hover:bg-white/5 transition-colors"
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="relative shrink-0">
+                    <img
+                      src={c.avatarUrl}
+                      alt={c.name}
+                      className="w-11 h-11 rounded-full object-cover ring-1 ring-white/10"
+                    />
+                    <span
+                      className={`absolute bottom-0 right-0 w-3 h-3 rounded-full border-2 border-slate-900 ${
+                        c.isOnline ? 'bg-emerald-400' : 'bg-slate-500'
+                      }`}
+                    />
+                  </div>
+                  <div className="min-w-0">
+                    <h4 className="text-sm font-bold truncate" style={{ color: isDark ? '#FFFFFF' : '#0F172A' }}>
+                      {c.name}
+                    </h4>
+                    <p className="text-[11px] text-slate-400 truncate">
+                      {c.isOnline ? 'En línea ahora' : 'Disponible'}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    onClick={() => startCall(c.name, c.avatarUrl, false, c.id)}
+                    title="Llamada de voz WebRTC"
+                    className="w-9 h-9 rounded-full flex items-center justify-center hover:bg-white/10 cursor-pointer"
+                    style={{ color: theme.primaryColor }}
+                  >
+                    <Phone className="w-4 h-4" />
+                  </button>
+                  <button
+                    onClick={() => startCall(c.name, c.avatarUrl, true, c.id)}
+                    title="Videollamada WebRTC"
+                    className="w-9 h-9 rounded-full flex items-center justify-center hover:bg-white/10 cursor-pointer"
+                    style={{ color: theme.primaryColor }}
+                  >
+                    <Video className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+            ))}
           </div>
         ) : (
           calls.map(call => (
@@ -118,7 +171,7 @@ export const CallsTab: React.FC = () => {
 
               {/* Call Back Button */}
               <button
-                onClick={() => startCall(call.contactName, call.contactAvatar, call.isVideo)}
+                onClick={() => startCall(call.contactName, call.contactAvatar, call.isVideo, call.contactId)}
                 title={call.isVideo ? 'Iniciar videollamada' : 'Iniciar llamada de voz'}
                 className="w-10 h-10 rounded-full flex items-center justify-center hover:bg-white/10 transition-colors cursor-pointer"
                 style={{ color: theme.primaryColor }}
@@ -176,7 +229,7 @@ export const CallsTab: React.FC = () => {
             <div className="pt-2">
               <button
                 onClick={() => {
-                  startCall('Llamada por enlace', 'https://images.unsplash.com/photo-1522071820081-009f0129c71c?w=200', true);
+                  startCall('Llamada por enlace', currentUser.avatarUrl || '/nakeic_logo.jpg', true);
                   setShowLinkModal(false);
                 }}
                 className="w-full py-3 rounded-2xl text-white font-bold text-xs shadow-lg transition-transform hover:scale-105 active:scale-95 cursor-pointer"

@@ -13,6 +13,10 @@
     
     <title>NAKEIC - Conecta Sin Límites</title>
     <meta name="description" content="NAKEIC - Conecta Sin Límites. Aplicación móvil nativa para Android de mensajería privada, llamadas WebRTC, estados temporales, cifrado y personalización de temas." />
+
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
     
     <!-- Android & WebAPK / PWA Meta -->
     <meta name="theme-color" content="#0B132B" />
@@ -30,19 +34,98 @@
     <meta property="og:type" content="website" />
     <meta name="twitter:card" content="summary_large_image" />
     <script>
+      window.__nakeicClearCacheAndReload = function() {
+        var finish = function() {
+          try {
+            var url = new URL(window.location.href);
+            url.searchParams.set('_r', String(Date.now()));
+            window.location.replace(url.toString());
+          } catch (e) {
+            window.location.reload();
+          }
+        };
+        try {
+          var jobs = [];
+          if ('serviceWorker' in navigator) {
+            jobs.push(
+              navigator.serviceWorker.getRegistrations().then(function(regs) {
+                return Promise.all(regs.map(function(r) { return r.unregister(); }));
+              }).catch(function() {})
+            );
+          }
+          if ('caches' in window) {
+            jobs.push(
+              caches.keys().then(function(keys) {
+                return Promise.all(keys.map(function(k) { return caches.delete(k); }));
+              }).catch(function() {})
+            );
+          }
+          Promise.all(jobs).then(finish, finish);
+        } catch (e) {
+          finish();
+        }
+      };
+
       if ('serviceWorker' in navigator) {
+        var hadController = Boolean(navigator.serviceWorker.controller);
+        navigator.serviceWorker.addEventListener('controllerchange', function() {
+          if (!hadController) return;
+          try {
+            if (!sessionStorage.getItem('nakeic_sw_reloaded')) {
+              sessionStorage.setItem('nakeic_sw_reloaded', '1');
+              window.location.reload();
+            }
+          } catch (e) {}
+        });
+
         window.addEventListener('load', function() {
-          navigator.serviceWorker.register('/sw.js').then(function(reg) {
-            console.log('[NAKEIC] Service Worker registered:', reg.scope);
+          navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' }).then(function(reg) {
+            reg.update().catch(function() {});
           }).catch(function(err) {
             console.log('[NAKEIC] Service Worker registration failed:', err);
           });
         });
       }
+
+      window.__nakeicShowBootFallback = function(reason) {
+        var root = document.getElementById('root');
+        if (!root || root.dataset.mounted === '1') return;
+        var msg = document.getElementById('nakeic-boot-msg');
+        var btn = document.getElementById('nakeic-boot-retry');
+        if (msg) {
+          msg.textContent = reason
+            ? 'No se pudo cargar la interfaz (' + reason + '). Toca abajo para limpiar caché y recargar.'
+            : 'La carga tardó demasiado en este dispositivo. Toca abajo para limpiar caché y recargar.';
+        }
+        if (btn) btn.style.display = 'inline-flex';
+      };
+
+      window.addEventListener('error', function(ev) {
+        var root = document.getElementById('root');
+        if (root && root.dataset.mounted !== '1') {
+          window.__nakeicShowBootFallback(ev && ev.message ? ev.message : 'Error de script');
+        }
+      });
+
+      setTimeout(function() {
+        var root = document.getElementById('root');
+        if (root && root.dataset.mounted !== '1') {
+          window.__nakeicShowBootFallback('');
+        }
+      }, 5500);
     </script>
   </head>
-  <body class="bg-slate-950 select-none overscroll-none">
-    <div id="root"></div>
+  <body class="bg-slate-950 select-none overscroll-none" style="background-color:#020617;color:#f8fafc;margin:0;min-height:100vh;">
+    <div id="root">
+      <div id="nakeic-boot-splash" style="min-height:100vh;width:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:24px;text-align:center;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;background:#020617;color:#f8fafc;box-sizing:border-box;">
+        <img src="/nakeic_logo.jpg" alt="NAKEIC" style="width:76px;height:76px;border-radius:20px;object-fit:cover;margin-bottom:16px;box-shadow:0 12px 32px rgba(6,182,212,0.28);border:2px solid rgba(34,211,238,0.45);" />
+        <div style="font-size:16px;font-weight:800;letter-spacing:0.12em;text-transform:uppercase;margin-bottom:6px;">NAKEIC</div>
+        <p id="nakeic-boot-msg" style="font-size:13px;color:#94a3b8;max-width:290px;line-height:1.5;margin:0 0 18px 0;">Iniciando aplicación...</p>
+        <button id="nakeic-boot-retry" type="button" onclick="window.__nakeicClearCacheAndReload()" style="display:none;align-items:center;justify-content:center;padding:12px 20px;border-radius:14px;border:none;background:#06b6d4;color:#020617;font-weight:800;font-size:13px;cursor:pointer;">
+          Limpiar caché y recargar
+        </button>
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

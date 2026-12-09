@@ -50,8 +50,9 @@
    - Toda ruta privada deriva `req.user.id` estrictamente desde la sesión Bearer autenticada (nunca confía en `senderId` enviado en el payload).
    - WebSockets exigen token válido en `auth:connect` (cierres `4001`/`4003` si falta token o hay discordancia de usuario).
 3. **Alcance Real de Cifrado E2EE**:
-   - Implementación real de primitivas en cliente Web y Kotlin (`SignalProtocolEngine.kt` + `SignalProtocolEngineUnitTest.kt`): **ECDH P-256 (`secp256r1`) + HKDF-SHA256 (RFC 5869) + Double Symmetric Ratchet + AEAD AES-256-GCM (etiqueta de 128 bits)**.
-   - *Aclaración técnica honesta*: La verificación de intercambio automático de pre-keys X3DH multi-dispositivo y códigos de seguridad QR/Safety Numbers entre dispositivos distintos requiere habilitar el servicio de directorio de pre-keys persistente en PostgreSQL y la distribución compilada de la app Android; las primitivas matemáticas y almacenamiento en Android KeyStore ya están implementados y probados en Node y en pruebas unitarias Kotlin.
+   - Implementación real de primitivas en cliente Web (`src/services/e2eeService.ts` vía WebCrypto), backend (`/api/e2ee/keys/register`, `/api/e2ee/keys/:userId`, `/api/e2ee/safety-number`) y Kotlin (`SignalProtocolEngine.kt` + `SignalProtocolEngineUnitTest.kt`): **ECDH P-256 (`secp256r1`) + HKDF-SHA256 (RFC 5869) + Double Symmetric Ratchet + AEAD AES-256-GCM (etiqueta de 128 bits)**.
+   - Incluye directorio público de claves por usuario con verificación de **Número de Seguridad (Safety Number) simétrico de 60 dígitos** accesible desde el modal de detalle del chat (`ChatDetailScreen.tsx`) y DTOs Android (`Models.kt`, `NakeicApiService.kt`).
+   - *Aclaración técnica honesta*: La validación entre dispositivos Android nativos y Web en producción multi-nodo queda lista a nivel de directorio de claves y cálculo de huella criptográfica; para entornos sin servidor PostgreSQL externo se respalda en la tabla/archivo de estado híbrido.
 
 ---
 
@@ -63,6 +64,8 @@
   - Estados efímeros 24h (`statuses`, `status_views`, `status_reactions`) y reportes (`user_reports`).
   - Libro contable de billetera (`wallets`, `wallet_transactions`, `payout_requests`).
   - Motor NAKEIC LIVE (`live_streams`, `live_battles`, `live_gifts_ledger`, `live_moderators`, `live_moderation_logs`).
+- **`src/db/migrations/0003_e2ee_key_bundles.sql`**:
+  - Tabla `e2ee_key_bundles` para almacenamiento persistente de claves públicas ECDH P-256, `signed_pre_key` y `safety_fingerprint`, con escritura directa en `nakeicRepository` (`saveE2eeBundle`, `saveConversation`, `saveStatus`, `savePrivacySettings`, `saveReport`, `saveDeviceFcmToken`).
 
 ---
 

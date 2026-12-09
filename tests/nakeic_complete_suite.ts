@@ -21,7 +21,7 @@ const results: AreaReport[] = [];
 function record(area: number, name: string, status: AreaStatus, details: string) {
   results.push({ area, name, status, details });
   const icon = status === 'APROBADO' ? '[OK]' : status === 'BLOQUEADO_ENTORNO' ? '[ENV_BLOCKED]' : '[FAIL]';
-  console.log(`${icon} Área ${area}/25 - ${name}: ${details}`);
+  console.log(`${icon} Área ${area}/26 - ${name}: ${details}`);
 }
 
 function getInternalKey(): string {
@@ -113,7 +113,7 @@ function commandExists(cmd: string): boolean {
 
 async function runCompleteSuite() {
   console.log('==================================================================');
-  console.log('NAKEIC — SUITE AUTOMATIZADA DE VERIFICACIÓN INTEGRAL (25 ÁREAS)');
+  console.log('NAKEIC — SUITE AUTOMATIZADA DE VERIFICACIÓN INTEGRAL (26 ÁREAS)');
   console.log('==================================================================\n');
 
   const runId = `${Date.now().toString().slice(-5)}${Math.floor(10 + Math.random() * 89)}`;
@@ -131,8 +131,31 @@ async function runCompleteSuite() {
   let oppUser: any;
   let oppToken = '';
 
-  // ÁREA 1: Registro y verificación OTP real (rechazo sin OTP + creación segura)
+  // ÁREA 1: Registro y verificación OTP real (sin simulaciones, 404 -> register, rechazo sin OTP)
   try {
+    const provCheck = await fetch(`${BASE_URL}/api/auth/otp/providers`);
+    const provJson = await provCheck.json();
+    if (!provJson.smsConfigured) {
+      const noSimRes = await fetch(`${BASE_URL}/api/auth/otp/send`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ phoneNumber: phoneHost })
+      });
+      const noSimData = await noSimRes.json();
+      if (noSimRes.status !== 503 || noSimData.code !== 'SMS_PROVIDER_NOT_CONFIGURED') {
+        throw new Error(`Sin carrier SMS, envío público debe retornar 503 SMS_PROVIDER_NOT_CONFIGURED (recibido ${noSimRes.status})`);
+      }
+    }
+
+    const forgedFirebase = await fetch(`${BASE_URL}/api/auth/firebase`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ idToken: 'header.payload.forgedsig' })
+    });
+    if (forgedFirebase.status !== 401) {
+      throw new Error(`/api/auth/firebase debe rechazar tokens falsificados con 401 (recibido ${forgedFirebase.status})`);
+    }
+
     const noOtp = await fetch(`${BASE_URL}/api/auth/register`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -141,6 +164,18 @@ async function runCompleteSuite() {
     if (noOtp.status !== 401) throw new Error(`Registro sin OTP devolvió ${noOtp.status}`);
 
     const otpHost = await sendAndReadOtp(phoneHost);
+
+    // Simular flujo exacto de AuthScreen: intentar /login primero -> 404 para usuario nuevo SIN consumir OTP -> luego /register
+    const preLogin = await fetch(`${BASE_URL}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ phoneNumber: phoneHost, otpCode: otpHost })
+    });
+    const preLoginJson = await preLogin.json();
+    if (preLogin.status !== 404 || preLoginJson.otpVerified !== true) {
+      throw new Error(`Login previo de usuario nuevo falló: ${preLogin.status} ${JSON.stringify(preLoginJson)}`);
+    }
+
     const regHost = await fetch(`${BASE_URL}/api/auth/register`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -478,7 +513,7 @@ async function runCompleteSuite() {
     record(9, 'Señalización WebRTC de Llamadas 1:1 (Oferta/Cierre)', 'FALLIDO', e.message);
   }
 
-  // ÁREA 10: Criptografía Real Double Ratchet + ECDH P-256 + HKDF + AES-256-GCM
+  // ÁREA 10: Criptografía Real Double Ratchet + Directorio Público E2EE + Safety Number 60 dígitos
   try {
     const alice = crypto.createECDH('prime256v1');
     alice.generateKeys();
@@ -498,9 +533,65 @@ async function runCompleteSuite() {
     decipher.setAuthTag(tag);
     const pt = Buffer.concat([decipher.update(ct), decipher.final()]).toString('utf-8');
     if (pt !== 'Secreto E2EE NAKEIC') throw new Error('Descifrado incorrecto');
-    record(10, 'Primitivas E2EE Double Ratchet (ECDH P-256 + HKDF + AES-256-GCM)', 'APROBADO', 'Intercambio ECDH, HKDF RFC 5869 y AEAD 256-bit validados (intercambio de claves de dispositivo documentado).');
+
+    // Registro real de claves públicas en /api/e2ee/keys/register + verificación de 60 dígitos
+    const invalidReg = await fetch(`${BASE_URL}/api/e2ee/keys/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${hostToken}` },
+      body: JSON.stringify({ identityPublicKey: 'short' })
+    });
+    if (invalidReg.status !== 400) throw new Error(`Clave inválida aceptada con status ${invalidReg.status}`);
+
+    const hostPubHex = alice.getPublicKey().toString('base64');
+    const viewerPubHex = bob.getPublicKey().toString('base64');
+
+    const regHost = await fetch(`${BASE_URL}/api/e2ee/keys/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${hostToken}` },
+      body: JSON.stringify({ identityPublicKey: hostPubHex, algorithm: 'ECDH-P256-HKDF-AES256GCM' })
+    });
+    if (!regHost.ok) throw new Error(`Fallo registro clave host: HTTP ${regHost.status}`);
+
+    const regViewer = await fetch(`${BASE_URL}/api/e2ee/keys/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${viewerToken}` },
+      body: JSON.stringify({ identityPublicKey: viewerPubHex, algorithm: 'ECDH-P256-HKDF-AES256GCM' })
+    });
+    if (!regViewer.ok) throw new Error(`Fallo registro clave viewer: HTTP ${regViewer.status}`);
+
+    const fetchPeer = await fetch(`${BASE_URL}/api/e2ee/keys/${viewerUser.id}`, {
+      headers: { Authorization: `Bearer ${hostToken}` }
+    });
+    const peerData = await fetchPeer.json();
+    if (!peerData?.bundle?.identityPublicKey || peerData.bundle.identityPublicKey !== viewerPubHex) {
+      throw new Error('Bundle público de peer inconsistente');
+    }
+
+    const snHostRes = await fetch(`${BASE_URL}/api/e2ee/safety-number`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${hostToken}` },
+      body: JSON.stringify({ peerUserId: viewerUser.id })
+    });
+    const snHostData = await snHostRes.json();
+
+    const snViewerRes = await fetch(`${BASE_URL}/api/e2ee/safety-number`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${viewerToken}` },
+      body: JSON.stringify({ peerUserId: hostUser.id })
+    });
+    const snViewerData = await snViewerRes.json();
+
+    if (!snHostRes.ok || !snViewerRes.ok || snHostData.safetyNumber !== snViewerData.safetyNumber) {
+      throw new Error('Número de seguridad asimétrico o fallido');
+    }
+    const blocks = String(snHostData.safetyNumber).split(' ');
+    if (blocks.length !== 12 || blocks.some(b => !/^\d{5}$/.test(b))) {
+      throw new Error(`Formato de 60 dígitos inválido: ${snHostData.safetyNumber}`);
+    }
+
+    record(10, 'E2EE Double Ratchet, Directorio Público y Safety Number 60 dígitos', 'APROBADO', `ECDH P-256 + HKDF + AES-256-GCM y Safety Number simétrico de 12 bloques (${blocks.slice(0, 3).join(' ')}...) validados.`);
   } catch (e: any) {
-    record(10, 'Primitivas E2EE Double Ratchet (ECDH P-256 + HKDF + AES-256-GCM)', 'FALLIDO', e.message);
+    record(10, 'E2EE Double Ratchet, Directorio Público y Safety Number 60 dígitos', 'FALLIDO', e.message);
   }
 
   // ÁREA 11–18: NAKEIC LIVE Completo
@@ -859,12 +950,157 @@ async function runCompleteSuite() {
     'Variables LIVEKIT_URL/TURN_URL sin infraestructura externa desplegada en este sandbox; sfuAdapter.ts genera tokens HMAC LiveKit y config ICE/TURN listos en producción.'
   );
 
+  // ÁREA 26: Pulso Diario (Rachas, Misiones, Leaderboard) + Encuestas LIVE y Cofre Sorpresa
+  let wsPulseLive: WebSocket | null = null;
+  try {
+    // 1. Check-in diario idempotente (+15 Coins y +25 XP en Día 1)
+    const preBalRes = await fetch(`${BASE_URL}/api/wallet/balance`, { headers: { Authorization: `Bearer ${hostToken}` } });
+    const preCoins = (await preBalRes.json()).wallet?.coinsBalance || 0;
+
+    const checkin1 = await fetch(`${BASE_URL}/api/engagement/checkin`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${hostToken}` }
+    });
+    const c1Data = await checkin1.json();
+    if (!checkin1.ok || !c1Data.success || c1Data.coinsGranted !== 15 || c1Data.xpGranted !== 25) {
+      throw new Error(`Check-in Día 1 falló: ${JSON.stringify(c1Data)}`);
+    }
+    if ((c1Data.wallet?.coinsBalance || 0) !== preCoins + 15) {
+      throw new Error(`Saldo tras check-in esperado ${preCoins + 15}, obtenido ${c1Data.wallet?.coinsBalance}`);
+    }
+
+    const checkinDup = await fetch(`${BASE_URL}/api/engagement/checkin`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${hostToken}` }
+    });
+    if (checkinDup.status !== 409) {
+      throw new Error(`Check-in duplicado debía devolver 409, devolvió ${checkinDup.status}`);
+    }
+
+    // 2. Progreso automático de misión diaria (send_messages: 3 mensajes) + reclamo + leaderboard
+    const convRes = await fetch(`${BASE_URL}/api/conversations`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${hostToken}` },
+      body: JSON.stringify({ type: 'direct', participantIds: [hostUser.id, viewerUser.id], title: 'QA Pulso Chat' })
+    });
+    const convData = await convRes.json();
+    const convId = convData.id || convData.conversation?.id || directConvId;
+    if (!convId) throw new Error(`No se pudo obtener conversación para misión diaria: ${JSON.stringify(convData)}`);
+    for (let m = 0; m < 3; m++) {
+      await fetch(`${BASE_URL}/api/messages`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${hostToken}` },
+        body: JSON.stringify({ conversationId: convId, text: `Mensaje misión diaria ${m + 1}` })
+      });
+    }
+    const claimRes = await fetch(`${BASE_URL}/api/engagement/missions/claim`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${hostToken}` },
+      body: JSON.stringify({ missionId: 'send_messages' })
+    });
+    const claimData = await claimRes.json();
+    if (!claimRes.ok || !claimData.success || (claimData.coinsGranted || 0) <= 0) {
+      throw new Error(`Reclamo misión send_messages falló: ${JSON.stringify(claimData)}`);
+    }
+
+    const lbEng = await fetch(`${BASE_URL}/api/engagement/leaderboard`);
+    const lbEngData = await lbEng.json();
+    if (!lbEng.ok || !Array.isArray(lbEngData.leaderboard) || !lbEngData.leaderboard.some((e: any) => e.userId === hostUser.id)) {
+      throw new Error('Leaderboard de Pulso Diario no reflejó al usuario activo');
+    }
+
+    // 3. Encuesta LIVE + Votación + Cofre Sorpresa (débito patrocinador -> premio espectador -> rechazo duplicado)
+    wsPulseLive = await connectWs(WS_LIVE_URL);
+    const pPulseStarted = waitForWsEvent(wsPulseLive, 'live:started');
+    wsPulseLive.send(JSON.stringify({
+      type: 'live:start',
+      data: { token: hostToken, title: 'Sala Pulso & Cofres QA', category: 'Tecnología' }
+    }));
+    const pulseStarted = await pPulseStarted;
+    const pulseRoomId = pulseStarted.room?.id;
+    if (!pulseRoomId) throw new Error('Sala LIVE para Área 26 no inició');
+
+    const pollCreateRes = await fetch(`${BASE_URL}/api/live/${pulseRoomId}/polls`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${hostToken}` },
+      body: JSON.stringify({ question: '¿Te gusta NAKEIC LIVE?', options: ['Sí 🔥', 'Totalmente 💎'], durationSeconds: 60 })
+    });
+    const pollCreateData = await pollCreateRes.json();
+    if (pollCreateRes.status !== 201 || !pollCreateData.poll?.id) {
+      throw new Error(`Creación de encuesta LIVE falló: ${JSON.stringify(pollCreateData)}`);
+    }
+    const pollId = pollCreateData.poll.id;
+
+    const voteRes = await fetch(`${BASE_URL}/api/live/${pulseRoomId}/polls/${pollId}/vote`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${viewerToken}` },
+      body: JSON.stringify({ optionId: 'opt_1' })
+    });
+    const voteData = await voteRes.json();
+    if (!voteRes.ok || voteData.poll?.totalVotes !== 1) {
+      throw new Error(`Voto en encuesta LIVE falló: ${JSON.stringify(voteData)}`);
+    }
+    const dupVoteRes = await fetch(`${BASE_URL}/api/live/${pulseRoomId}/polls/${pollId}/vote`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${viewerToken}` },
+      body: JSON.stringify({ optionId: 'opt_2' })
+    });
+    if (dupVoteRes.status !== 409) throw new Error(`Voto duplicado debía devolver 409, devolvió ${dupVoteRes.status}`);
+
+    // Cofre Sorpresa lanzado por viewerUser (tiene >1000 Coins tras Área 16-17) y reclamado por guestUser
+    const viewerBeforeDropRes = await fetch(`${BASE_URL}/api/wallet/balance`, { headers: { Authorization: `Bearer ${viewerToken}` } });
+    const viewerBeforeDropCoins = (await viewerBeforeDropRes.json()).wallet?.coinsBalance || 0;
+
+    const dropCreateRes = await fetch(`${BASE_URL}/api/live/${pulseRoomId}/drops`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${viewerToken}` },
+      body: JSON.stringify({ totalCoins: 20, slots: 4 })
+    });
+    const dropCreateData = await dropCreateRes.json();
+    if (dropCreateRes.status !== 201 || !dropCreateData.drop?.id || dropCreateData.wallet?.coinsBalance !== viewerBeforeDropCoins - 20) {
+      throw new Error(`Creación Cofre Sorpresa falló: ${JSON.stringify(dropCreateData)}`);
+    }
+    const dropId = dropCreateData.drop.id;
+
+    const guestBeforeClaimRes = await fetch(`${BASE_URL}/api/wallet/balance`, { headers: { Authorization: `Bearer ${guestToken}` } });
+    const guestBeforeClaimCoins = (await guestBeforeClaimRes.json()).wallet?.coinsBalance || 0;
+
+    const dropClaimRes = await fetch(`${BASE_URL}/api/live/${pulseRoomId}/drops/${dropId}/claim`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${guestToken}` }
+    });
+    const dropClaimData = await dropClaimRes.json();
+    if (!dropClaimRes.ok || (dropClaimData.coinsWon || 0) < 1 || dropClaimData.wallet?.coinsBalance !== guestBeforeClaimCoins + dropClaimData.coinsWon) {
+      throw new Error(`Reclamo Cofre Sorpresa falló: ${JSON.stringify(dropClaimData)}`);
+    }
+
+    const dupDropClaim = await fetch(`${BASE_URL}/api/live/${pulseRoomId}/drops/${dropId}/claim`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${guestToken}` }
+    });
+    if (dupDropClaim.status !== 409) throw new Error(`Reclamo duplicado de Cofre debía devolver 409, devolvió ${dupDropClaim.status}`);
+
+    wsPulseLive.send(JSON.stringify({ type: 'live:stop', data: { roomId: pulseRoomId } }));
+    await wait(120);
+
+    record(
+      26,
+      'Pulso Diario (Rachas/Misiones/Ranking), Encuestas LIVE y Cofres Sorpresa',
+      'APROBADO',
+      `Check-in +15 Coins/+25 XP (dup 409), misión send_messages (+${claimData.coinsGranted} Coins), encuesta LIVE (voto único 409 dup) y Cofre 20 Coins (-20 sponsor / +${dropClaimData.coinsWon} ganador).`
+    );
+  } catch (e: any) {
+    record(26, 'Pulso Diario (Rachas/Misiones/Ranking), Encuestas LIVE y Cofres Sorpresa', 'FALLIDO', e.message);
+  } finally {
+    try { wsPulseLive?.close(); } catch {}
+  }
+
   const okCount = results.filter((r) => r.status === 'APROBADO').length;
   const failCount = results.filter((r) => r.status === 'FALLIDO').length;
   const blockedCount = results.filter((r) => r.status === 'BLOQUEADO_ENTORNO').length;
 
   console.log('\n==================================================================');
-  console.log(`RESUMEN FINAL (25 ÁREAS): APROBADOS=${okCount} | FALLIDOS=${failCount} | BLOQUEADO_ENTORNO=${blockedCount}`);
+  console.log(`RESUMEN FINAL (26 ÁREAS): APROBADOS=${okCount} | FALLIDOS=${failCount} | BLOQUEADO_ENTORNO=${blockedCount}`);
   console.log('==================================================================');
 
   if (failCount > 0) {

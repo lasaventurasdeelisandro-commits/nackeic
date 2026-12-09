@@ -9,6 +9,8 @@ import {
   Gift,
   Share2,
   Eye,
+  EyeOff,
+  SlidersHorizontal,
   Users,
   Plus,
   Send,
@@ -38,15 +40,20 @@ import {
   Trash2,
   AlertTriangle,
   Wallet,
-  Coins
+  Coins,
+  BarChart2,
+  PackageOpen,
+  Flame
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import {
   LiveBattle,
+  LiveCoinDrop,
   LiveComment,
   LiveGift,
   LiveHistoryItem,
   LiveModerationLog,
+  LivePoll,
   LiveStreamRoom
 } from '../../types';
 import {
@@ -55,6 +62,7 @@ import {
   LiveAudioPlayer,
   LiveCoHostRtcManager
 } from '../../services/liveService';
+import { soundEffects } from '../../services/soundEffects';
 
 interface FloatingReaction {
   id: string;
@@ -70,6 +78,7 @@ interface GiftAnimationBanner {
   giftEmoji: string;
   quantity: number;
   coins: number;
+  comboCount?: number;
   animation: 'pulse' | 'float' | 'burst' | 'supernova';
 }
 
@@ -86,7 +95,7 @@ const FALLBACK_GIFTS: LiveGift[] = [
 type RoomWithModAliases = LiveStreamRoom & { moderatorIds?: string[] };
 
 const QualityPresetConfig: Record<'auto' | '720p' | '480p' | '360p', { w: number; h: number; q: number; intervalMs: number }> = {
-  auto: { w: 450, h: 800, q: 0.65, intervalMs: 75 },
+  auto: { w: 360, h: 640, q: 0.56, intervalMs: 70 },
   '720p': { w: 540, h: 960, q: 0.72, intervalMs: 70 },
   '480p': { w: 450, h: 800, q: 0.62, intervalMs: 80 },
   '360p': { w: 320, h: 568, q: 0.52, intervalMs: 100 }
@@ -94,6 +103,7 @@ const QualityPresetConfig: Record<'auto' | '720p' | '480p' | '360p', { w: number
 
 interface LiveFeedViewProps {
   initialRoomId?: string;
+  initialStartBroadcast?: boolean;
   onCountChange?: (count: number) => void;
   onExitToChats?: () => void;
 }
@@ -119,6 +129,7 @@ const RemoteCoHostMedia: React.FC<{ stream?: MediaStream }> = ({ stream }) => {
 
 export const LiveFeedView: React.FC<LiveFeedViewProps> = ({
   initialRoomId,
+  initialStartBroadcast,
   onCountChange,
   onExitToChats
 }) => {
@@ -128,7 +139,10 @@ export const LiveFeedView: React.FC<LiveFeedViewProps> = ({
   // Room discovery & selection state
   const [rooms, setRooms] = useState<RoomWithModAliases[]>([]);
   const [activeIndex, setActiveIndex] = useState<number>(0);
-  const [viewMode, setViewMode] = useState<'feed' | 'explore' | 'setup' | 'broadcast' | 'ended'>('feed');
+  const [viewMode, setViewMode] = useState<'feed' | 'explore' | 'setup' | 'broadcast' | 'ended'>(
+    initialStartBroadcast ? 'setup' : 'feed'
+  );
+  const [dragOffsetY, setDragOffsetY] = useState<number>(0);
   const [exploreTab, setExploreTab] = useState<'recommended' | 'popular' | 'following' | 'categories' | 'history' | 'battles'>('recommended');
   const [exploreCategory, setExploreCategory] = useState<string>('Todas');
   const [exploreSearch, setExploreSearch] = useState<string>('');
@@ -155,6 +169,14 @@ export const LiveFeedView: React.FC<LiveFeedViewProps> = ({
   const [giftQuantity, setGiftQuantity] = useState<1 | 5 | 10>(1);
   const [walletCoins, setWalletCoins] = useState<number | null>(null);
   const [showGiftSheet, setShowGiftSheet] = useState<boolean>(false);
+
+  // Interactive Polls & Cofre Sorpresa (Coin Drop) Modals
+  const [showPollModal, setShowPollModal] = useState<boolean>(false);
+  const [pollQuestion, setPollQuestion] = useState<string>('');
+  const [pollOptions, setPollOptions] = useState<string[]>(['¡Sí, claro!', 'Mejor luego']);
+  const [showDropModal, setShowDropModal] = useState<boolean>(false);
+  const [dropCoins, setDropCoins] = useState<number>(20);
+  const [dropSlots, setDropSlots] = useState<number>(5);
 
   // Share Modal
   const [showShareModal, setShowShareModal] = useState<boolean>(false);
@@ -192,6 +214,10 @@ export const LiveFeedView: React.FC<LiveFeedViewProps> = ({
   const [isMicMuted, setIsMicMuted] = useState<boolean>(false);
   const [isVideoPaused, setIsVideoPaused] = useState<boolean>(false);
   const [hardwareError, setHardwareError] = useState<string | null>(null);
+  const [showAdvancedSetup, setShowAdvancedSetup] = useState<boolean>(false);
+  const [hideLiveOverlays, setHideLiveOverlays] = useState<boolean>(false);
+  const [minimizedPollId, setMinimizedPollId] = useState<string | null>(null);
+  const [minimizedDropId, setMinimizedDropId] = useState<string | null>(null);
   const [hostingRoom, setHostingRoom] = useState<RoomWithModAliases | null>(null);
   const [broadcastElapsed, setBroadcastElapsed] = useState<number>(0);
   const [studioBannerText, setStudioBannerText] = useState<string>('Transmitiendo En Vivo por NAKEIC');
@@ -233,9 +259,57 @@ export const LiveFeedView: React.FC<LiveFeedViewProps> = ({
   const hostingRoomIdRef = useRef<string | null>(null);
   const activeRoomSnapshotRef = useRef<RoomWithModAliases | null>(null);
   const touchStartYRef = useRef<number | null>(null);
+  const pointerDraggingRef = useRef<boolean>(false);
+  const dragMovedRef = useRef<boolean>(false);
+  const wheelLockRef = useRef<number>(0);
   const lastTapTimeRef = useRef<number>(0);
   const commentsEndRef = useRef<HTMLDivElement | null>(null);
   const initialRoomAppliedRef = useRef<string | null>(null);
+
+  const roomsRef = useRef<RoomWithModAliases[]>([]);
+  useEffect(() => {
+    roomsRef.current = rooms;
+  }, [rooms]);
+
+  useEffect(() => {
+    if (initialStartBroadcast) {
+      setViewMode('setup');
+    }
+  }, [initialStartBroadcast]);
+
+  useEffect(() => {
+    if (!initialRoomId) {
+      initialRoomAppliedRef.current = null;
+      return;
+    }
+    if (rooms.length === 0) return;
+    const idx = rooms.findIndex(r => r.id === initialRoomId);
+    if (idx >= 0 && initialRoomAppliedRef.current !== initialRoomId) {
+      initialRoomAppliedRef.current = initialRoomId;
+      setActiveIndex(idx);
+      setViewMode('feed');
+    }
+  }, [initialRoomId, rooms]);
+
+  useEffect(() => {
+    const onOpenRoomDirect = (e: Event) => {
+      const custom = e as CustomEvent<{ roomId?: string; startBroadcast?: boolean }>;
+      if (custom.detail?.startBroadcast) {
+        setViewMode('setup');
+        return;
+      }
+      if (custom.detail?.roomId) {
+        const idx = roomsRef.current.findIndex(r => r.id === custom.detail.roomId);
+        if (idx >= 0) {
+          initialRoomAppliedRef.current = custom.detail.roomId;
+          setActiveIndex(idx);
+          setViewMode('feed');
+        }
+      }
+    };
+    window.addEventListener('nakeic:open_live_room', onOpenRoomDirect);
+    return () => window.removeEventListener('nakeic:open_live_room', onOpenRoomDirect);
+  }, []);
 
   useEffect(() => {
     isMicMutedRef.current = isMicMuted;
@@ -392,7 +466,26 @@ export const LiveFeedView: React.FC<LiveFeedViewProps> = ({
       .catch(() => {});
 
     const unsubConn = liveService.on('live:connection', (d) => {
-      setIsWsConnected(!!d?.isConnected);
+      const isConn = !!d?.isConnected;
+      setIsWsConnected(isConn);
+      if (isConn) {
+        const latestToken = localStorage.getItem('nakeic_auth_token') || undefined;
+        liveService.setIdentity({
+          token: latestToken,
+          userId: currentUser.id,
+          userName: currentUser.displayName,
+          userAvatar: currentUser.avatarUrl
+        });
+        if (joinedRoomIdRef.current) {
+          liveService.send('live:join', {
+            roomId: joinedRoomIdRef.current,
+            viewerId: currentUser.id,
+            viewerName: currentUser.displayName,
+            viewerAvatar: currentUser.avatarUrl,
+            token: latestToken
+          });
+        }
+      }
     });
 
     const unsubList = liveService.on('live:rooms_list', (d) => {
@@ -416,7 +509,12 @@ export const LiveFeedView: React.FC<LiveFeedViewProps> = ({
       setRooms(prev =>
         prev.map(r =>
           r.id === d.roomId
-            ? { ...r, viewerCount: d.viewerCount ?? r.viewerCount, likesCount: d.likesCount ?? r.likesCount }
+            ? {
+                ...r,
+                viewerCount: d.viewerCount ?? r.viewerCount,
+                likesCount: d.likesCount ?? r.likesCount,
+                hypeLevel: d.hypeLevel ?? r.hypeLevel
+              }
             : r
         )
       );
@@ -538,11 +636,31 @@ export const LiveFeedView: React.FC<LiveFeedViewProps> = ({
     const unsubReaction = liveService.on('live:reaction', (d) => {
       if (!d?.roomId) return;
       if (d.roomId === joinedRoomIdRef.current) {
-        setActiveRoomSnapshot(prev => (prev ? { ...prev, likesCount: d.likesCount } : prev));
+        setActiveRoomSnapshot(prev =>
+          prev
+            ? {
+                ...prev,
+                likesCount: d.likesCount,
+                hypeScore: d.hypeScore ?? prev.hypeScore,
+                hypeGoal: d.hypeGoal ?? prev.hypeGoal,
+                hypeLevel: d.hypeLevel ?? prev.hypeLevel
+              }
+            : prev
+        );
         spawnFloatingReaction(d.emoji || '❤️');
       }
       if (d.roomId === hostingRoomIdRef.current) {
-        setHostingRoom(prev => (prev ? { ...prev, likesCount: d.likesCount } : prev));
+        setHostingRoom(prev =>
+          prev
+            ? {
+                ...prev,
+                likesCount: d.likesCount,
+                hypeScore: d.hypeScore ?? prev.hypeScore,
+                hypeGoal: d.hypeGoal ?? prev.hypeGoal,
+                hypeLevel: d.hypeLevel ?? prev.hypeLevel
+              }
+            : prev
+        );
         spawnFloatingReaction(d.emoji || '❤️');
       }
     });
@@ -553,6 +671,8 @@ export const LiveFeedView: React.FC<LiveFeedViewProps> = ({
         if (d.comment) {
           setComments(prev => [...prev.filter(c => c.id !== d.comment.id).slice(-80), d.comment]);
         }
+        const comboCount = Number(d.comboCount) || 1;
+        soundEffects.playGiftCombo(comboCount);
         setActiveGiftBanner({
           id: `g_${Date.now()}`,
           userName: d.userName || 'Espectador',
@@ -560,6 +680,7 @@ export const LiveFeedView: React.FC<LiveFeedViewProps> = ({
           giftEmoji: d.giftEmoji || '🎁',
           quantity: d.quantity || 1,
           coins: d.coins || 1,
+          comboCount,
           animation: d.animation || 'pulse'
         });
         setTimeout(() => setActiveGiftBanner(null), d.animation === 'supernova' ? 3500 : 2600);
@@ -571,7 +692,10 @@ export const LiveFeedView: React.FC<LiveFeedViewProps> = ({
                   ...prev,
                   giftsCount: d.giftsCount,
                   likesCount: d.likesCount,
-                  earnedCoins: d.earnedCoins ?? prev.earnedCoins
+                  earnedCoins: d.earnedCoins ?? prev.earnedCoins,
+                  hypeScore: d.hypeScore ?? prev.hypeScore,
+                  hypeGoal: d.hypeGoal ?? prev.hypeGoal,
+                  hypeLevel: d.hypeLevel ?? prev.hypeLevel
                 }
               : prev
           );
@@ -583,11 +707,52 @@ export const LiveFeedView: React.FC<LiveFeedViewProps> = ({
                   ...prev,
                   giftsCount: d.giftsCount,
                   likesCount: d.likesCount,
-                  earnedCoins: d.earnedCoins ?? prev.earnedCoins
+                  earnedCoins: d.earnedCoins ?? prev.earnedCoins,
+                  hypeScore: d.hypeScore ?? prev.hypeScore,
+                  hypeGoal: d.hypeGoal ?? prev.hypeGoal,
+                  hypeLevel: d.hypeLevel ?? prev.hypeLevel
                 }
               : prev
           );
         }
+      }
+    });
+
+    const unsubPollUpdate = liveService.on('live:poll_update', (d) => {
+      if (!d?.roomId) return;
+      const pollObj: LivePoll | null = d.poll || null;
+      if (d.roomId === joinedRoomIdRef.current) {
+        setActiveRoomSnapshot(prev => (prev ? { ...prev, activePoll: pollObj } : prev));
+      }
+      if (d.roomId === hostingRoomIdRef.current) {
+        setHostingRoom(prev => (prev ? { ...prev, activePoll: pollObj } : prev));
+      }
+    });
+
+    const unsubDropUpdate = liveService.on('live:drop_update', (d) => {
+      if (!d?.roomId) return;
+      const dropObj: LiveCoinDrop | null = d.drop || null;
+      const applyDrop = (prev: RoomWithModAliases | null) =>
+        prev
+          ? {
+              ...prev,
+              activeDrop: dropObj,
+              hypeScore: d.hypeScore ?? prev.hypeScore,
+              hypeGoal: d.hypeGoal ?? prev.hypeGoal,
+              hypeLevel: d.hypeLevel ?? prev.hypeLevel
+            }
+          : prev;
+      if (d.roomId === joinedRoomIdRef.current) setActiveRoomSnapshot(applyDrop);
+      if (d.roomId === hostingRoomIdRef.current) setHostingRoom(applyDrop);
+    });
+
+    const unsubDropClaimed = liveService.on('live:drop_claimed', (d) => {
+      soundEffects.playChestWin();
+      if (typeof d?.wallet?.coinsBalance === 'number') {
+        setWalletCoins(d.wallet.coinsBalance);
+      }
+      if (typeof d?.coinsWon === 'number') {
+        showTimedAlert(`¡Abriste el Cofre Sorpresa y ganaste +${d.coinsWon} NAKEIC Coins!`);
       }
     });
 
@@ -820,6 +985,9 @@ export const LiveFeedView: React.FC<LiveFeedViewProps> = ({
       unsubBannedFromRoom();
       unsubReaction();
       unsubGift();
+      unsubPollUpdate();
+      unsubDropUpdate();
+      unsubDropClaimed();
       unsubGiftError();
       unsubWallet();
       unsubFollow();
@@ -876,10 +1044,8 @@ export const LiveFeedView: React.FC<LiveFeedViewProps> = ({
 
     if (targetRoomId) {
       joinedRoomIdRef.current = targetRoomId;
-      // Smooth crossfade buffer: keep old frame beneath until new frame arrives
-      if (currentFeedRoom?.lastFrame || currentFeedRoom?.coverUrl) {
-        setLiveFrameUrl(currentFeedRoom.lastFrame || currentFeedRoom.coverUrl || null);
-      }
+      setPreviousFrameUrl(null);
+      setLiveFrameUrl(currentFeedRoom?.lastFrame || currentFeedRoom?.coverUrl || null);
       setActiveRoomSnapshot(currentFeedRoom);
       setComments([]);
       liveService.send('live:join', {
@@ -984,6 +1150,16 @@ export const LiveFeedView: React.FC<LiveFeedViewProps> = ({
     }
   }, [stopLocalBroadcastMedia]);
 
+  const attachPreviewVideoRef = useCallback((el: HTMLVideoElement | null) => {
+    previewVideoRef.current = el;
+    if (el && broadcastStreamRef.current) {
+      if (el.srcObject !== broadcastStreamRef.current) {
+        el.srcObject = broadcastStreamRef.current;
+      }
+      el.play().catch(() => {});
+    }
+  }, []);
+
   useEffect(() => {
     if (viewMode === 'setup') {
       initPreviewMedia(sourceMode, isFrontCamera);
@@ -994,10 +1170,10 @@ export const LiveFeedView: React.FC<LiveFeedViewProps> = ({
     if ((viewMode === 'setup' || viewMode === 'broadcast') && sourceMode !== 'studio' && previewVideoRef.current && broadcastStreamRef.current) {
       if (previewVideoRef.current.srcObject !== broadcastStreamRef.current) {
         previewVideoRef.current.srcObject = broadcastStreamRef.current;
-        previewVideoRef.current.play().catch(() => {});
       }
+      previewVideoRef.current.play().catch(() => {});
     }
-  }, [viewMode, sourceMode]);
+  }, [viewMode, sourceMode, hostingRoom?.id]);
 
   // Studio animated broadcast canvas renderer (when sourceMode === 'studio')
   useEffect(() => {
@@ -1094,7 +1270,7 @@ export const LiveFeedView: React.FC<LiveFeedViewProps> = ({
       );
     }
 
-    frameTimerRef.current = setInterval(() => {
+    const pushCurrentFrame = () => {
       if (isVideoPausedRef.current) return;
       if (liveService.getBufferedAmount() > 350 * 1024) return;
       if (!captureCtx) return;
@@ -1127,9 +1303,14 @@ export const LiveFeedView: React.FC<LiveFeedViewProps> = ({
         const frameData = captureCanvas.toDataURL('image/jpeg', activePreset.q);
         liveService.send('live:media_frame', { roomId, frameData, timestamp: Date.now() });
       }
-    }, activePreset.intervalMs);
+    };
+
+    pushCurrentFrame();
+    const immediateTimer = setTimeout(pushCurrentFrame, 80);
+    frameTimerRef.current = setInterval(pushCurrentFrame, activePreset.intervalMs);
 
     return () => {
+      clearTimeout(immediateTimer);
       clearInterval(secTimer);
       if (frameTimerRef.current) {
         clearInterval(frameTimerRef.current);
@@ -1306,6 +1487,10 @@ export const LiveFeedView: React.FC<LiveFeedViewProps> = ({
   };
 
   const handleVideoSurfaceTap = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (dragMovedRef.current) {
+      dragMovedRef.current = false;
+      return;
+    }
     audioPlayerRef.current?.resume().then(ok => {
       if (ok) setAudioNeedsUnlock(false);
     });
@@ -1319,29 +1504,88 @@ export const LiveFeedView: React.FC<LiveFeedViewProps> = ({
     lastTapTimeRef.current = now;
   };
 
-  const goToPrevStream = () => {
+  const goToPrevStream = useCallback(() => {
+    audioPlayerRef.current?.resume().then(ok => {
+      if (ok) setAudioNeedsUnlock(false);
+    }).catch(() => {});
     if (rooms.length <= 1) return;
     setActiveIndex(prev => (prev - 1 + rooms.length) % rooms.length);
-  };
+  }, [rooms.length]);
 
-  const goToNextStream = () => {
+  const goToNextStream = useCallback(() => {
+    audioPlayerRef.current?.resume().then(ok => {
+      if (ok) setAudioNeedsUnlock(false);
+    }).catch(() => {});
     if (rooms.length <= 1) return;
     setActiveIndex(prev => (prev + 1) % rooms.length);
+  }, [rooms.length]);
+
+  const shouldIgnoreSwipe = (target: EventTarget | null): boolean => {
+    if (!(target instanceof Element)) return false;
+    return Boolean(target.closest('button, input, textarea, select, a, [data-no-swipe="true"]'));
   };
 
-  const handleTouchStart = (e: React.TouchEvent) => {
-    touchStartYRef.current = e.touches[0].clientY;
+  const handleFeedPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (rooms.length <= 1 || shouldIgnoreSwipe(e.target)) return;
+    touchStartYRef.current = e.clientY;
+    pointerDraggingRef.current = true;
+    dragMovedRef.current = false;
+    setDragOffsetY(0);
   };
 
-  const handleTouchEnd = (e: React.TouchEvent) => {
-    if (touchStartYRef.current === null || rooms.length <= 1) return;
-    const deltaY = touchStartYRef.current - e.changedTouches[0].clientY;
+  const handleFeedPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!pointerDraggingRef.current || touchStartYRef.current === null) return;
+    const dy = e.clientY - touchStartYRef.current;
+    if (Math.abs(dy) > 10) {
+      dragMovedRef.current = true;
+    }
+    const clamped = Math.max(-140, Math.min(140, dy));
+    setDragOffsetY(clamped);
+  };
+
+  const finishFeedSwipe = (endY: number | null) => {
+    if (!pointerDraggingRef.current || touchStartYRef.current === null) {
+      pointerDraggingRef.current = false;
+      setDragOffsetY(0);
+      return;
+    }
+    const deltaY = endY !== null ? touchStartYRef.current - endY : 0;
+    pointerDraggingRef.current = false;
     touchStartYRef.current = null;
-    if (Math.abs(deltaY) > 65) {
+    setDragOffsetY(0);
+    if (rooms.length > 1 && Math.abs(deltaY) > 45) {
       if (deltaY > 0) goToNextStream();
       else goToPrevStream();
     }
   };
+
+  const handleFeedWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+    if (rooms.length <= 1 || shouldIgnoreSwipe(e.target)) return;
+    const now = Date.now();
+    if (now - wheelLockRef.current < 420) return;
+    if (Math.abs(e.deltaY) > 25) {
+      wheelLockRef.current = now;
+      if (e.deltaY > 0) goToNextStream();
+      else goToPrevStream();
+    }
+  };
+
+  useEffect(() => {
+    if (viewMode !== 'feed' || rooms.length <= 1) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (document.activeElement?.tagName || '').toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        goToNextStream();
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        goToPrevStream();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [viewMode, rooms.length, goToNextStream, goToPrevStream]);
 
   const formatDuration = (secs: number) => {
     const m = Math.floor(secs / 60).toString().padStart(2, '0');
@@ -1426,6 +1670,230 @@ export const LiveFeedView: React.FC<LiveFeedViewProps> = ({
   const activeCoHosts = (viewMode === 'broadcast' ? hostingRoom?.coHosts : displayRoom?.coHosts) || [];
   const isViewerCoHost = activeCoHosts.some(c => c.userId === currentUser.id);
   const opponentRooms = rooms.filter(r => r.id !== hostingRoom?.id && !r.activeBattle);
+
+  const handleCreatePoll = () => {
+    if (!hostingRoom) return;
+    const cleanQ = pollQuestion.trim();
+    const cleanOpts = pollOptions.map(o => o.trim()).filter(Boolean).slice(0, 4);
+    if (!cleanQ || cleanOpts.length < 2) {
+      showTimedAlert('Ingresa una pregunta y al menos 2 opciones.');
+      return;
+    }
+    liveService.send('live:poll_create', {
+      roomId: hostingRoom.id,
+      question: cleanQ,
+      options: cleanOpts,
+      durationSeconds: 90
+    });
+    setShowPollModal(false);
+    setPollQuestion('');
+  };
+
+  const handleVotePoll = (roomId: string, pollId: string, optionId: string) => {
+    const tk = localStorage.getItem('nakeic_auth_token');
+    if (!tk) {
+      showTimedAlert('Inicia sesión verificada para votar en encuestas en vivo.');
+      return;
+    }
+    liveService.send('live:poll_vote', {
+      roomId,
+      pollId,
+      optionId,
+      token: tk
+    });
+  };
+
+  const handleCreateDrop = () => {
+    const targetRoomId = viewMode === 'broadcast' ? hostingRoom?.id : displayRoom?.id;
+    if (!targetRoomId) return;
+    const tk = localStorage.getItem('nakeic_auth_token');
+    if (!tk) {
+      showTimedAlert('Inicia sesión verificada para lanzar un Cofre Sorpresa.', 'Billetera', () => {
+        window.dispatchEvent(new CustomEvent('nakeic:open_wallet'));
+      });
+      return;
+    }
+    liveService.send('live:drop_create', {
+      roomId: targetRoomId,
+      totalCoins: dropCoins,
+      slots: dropSlots,
+      token: tk
+    });
+    setShowDropModal(false);
+  };
+
+  const handleClaimDrop = (roomId: string, dropId: string) => {
+    const tk = localStorage.getItem('nakeic_auth_token');
+    if (!tk) {
+      showTimedAlert('Inicia sesión verificada para reclamar NAKEIC Coins del cofre.');
+      return;
+    }
+    liveService.send('live:drop_claim', {
+      roomId,
+      dropId,
+      token: tk
+    });
+  };
+
+  const renderHypeAndOverlays = (room: RoomWithModAliases, isHostSide: boolean) => {
+    if (hideLiveOverlays) return null;
+    const hypeLevel = room.hypeLevel || 1;
+    const hypeScore = room.hypeScore || 0;
+    const hypeGoal = Math.max(1, room.hypeGoal || 100);
+    const hypePct = Math.min(100, Math.round((hypeScore / hypeGoal) * 100));
+    const poll = room.activePoll;
+    const drop = room.activeDrop;
+    const isDropMinimized = drop && minimizedDropId === drop.id;
+    const isPollMinimized = poll && minimizedPollId === poll.id;
+
+    return (
+      <div className="relative z-20 mx-3 mt-1.5 space-y-1.5">
+        {/* Compact Live Hype Pill */}
+        <div className="px-2.5 py-1 rounded-xl bg-black/40 border border-white/10 backdrop-blur-sm flex items-center gap-2">
+          <div className="flex items-center gap-1 text-amber-400 text-[10px] font-bold shrink-0">
+            <Flame className="w-3 h-3 fill-amber-400" />
+            <span>Nv.{hypeLevel}</span>
+          </div>
+          <div className="flex-1 h-1 rounded-full bg-white/15 overflow-hidden">
+            <div
+              className="h-full bg-gradient-to-r from-amber-400 via-rose-500 to-cyan-400 transition-all duration-300"
+              style={{ width: `${hypePct}%` }}
+            />
+          </div>
+          <span className="text-[10px] font-mono text-slate-300 tabular-nums shrink-0">
+            {hypeScore}/{hypeGoal}
+          </span>
+        </div>
+
+        {/* Active Live Coin Drop ("Cofre Sorpresa") - Collapsible */}
+        {drop && drop.status === 'active' && (
+          isDropMinimized ? (
+            <button
+              onClick={() => setMinimizedDropId(null)}
+              className="px-2.5 py-1 rounded-xl bg-amber-500/25 border border-amber-400/50 text-amber-200 text-[10px] font-bold flex items-center gap-1.5 cursor-pointer"
+            >
+              <PackageOpen className="w-3 h-3" />
+              <span>Cofre ({drop.remainingCoins} Coins)</span>
+            </button>
+          ) : (
+            <div className="p-2 rounded-2xl bg-black/60 border border-amber-400/50 backdrop-blur-md flex items-center justify-between gap-2 text-white shadow-lg">
+              <div className="flex items-center gap-2 min-w-0">
+                <div className="w-7 h-7 rounded-xl bg-amber-500/30 flex items-center justify-center shrink-0">
+                  <PackageOpen className="w-3.5 h-3.5 text-amber-300" />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-[11px] font-bold truncate">Cofre de {drop.sponsorName}</p>
+                  <p className="text-[10px] text-amber-200 tabular-nums">
+                    {drop.remainingCoins} Coins · {drop.claimedCount}/{drop.totalSlots}
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-1 shrink-0">
+                {drop.claimedUserIds?.includes(currentUser.id) ? (
+                  <span className="px-2 py-0.5 rounded-lg bg-emerald-500/25 text-emerald-300 text-[10px] font-bold">
+                    Reclamado
+                  </span>
+                ) : (
+                  <button
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleClaimDrop(room.id, drop.id);
+                    }}
+                    className="px-2.5 py-1 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 text-[10px] font-bold cursor-pointer"
+                  >
+                    Abrir
+                  </button>
+                )}
+                <button
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setMinimizedDropId(drop.id);
+                  }}
+                  title="Minimizar cofre"
+                  className="p-1 rounded-lg hover:bg-white/15 text-slate-300 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          )
+        )}
+
+        {/* Active Interactive Poll - Collapsible */}
+        {poll && (
+          isPollMinimized ? (
+            <button
+              onClick={() => setMinimizedPollId(null)}
+              className="px-2.5 py-1 rounded-xl bg-cyan-500/20 border border-cyan-400/40 text-cyan-200 text-[10px] font-bold flex items-center gap-1.5 cursor-pointer"
+            >
+              <BarChart2 className="w-3 h-3" />
+              <span className="truncate max-w-[180px]">Encuesta: {poll.question}</span>
+            </button>
+          ) : (
+            <div className="p-2 rounded-2xl bg-black/55 border border-cyan-400/35 backdrop-blur-md space-y-1.5 text-white">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <BarChart2 className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                  <p className="text-[11px] font-bold truncate">{poll.question}</p>
+                </div>
+                <div className="flex items-center gap-1 shrink-0">
+                  <span className={`px-1.5 py-0.5 rounded-md text-[10px] font-bold ${
+                    poll.status === 'active' ? 'bg-cyan-500/20 text-cyan-300' : 'bg-white/10 text-slate-300'
+                  }`}>
+                    {poll.status === 'active' ? `${poll.totalVotes}` : 'Cerrada'}
+                  </span>
+                  {isHostSide && poll.status === 'active' && (
+                    <button
+                      onClick={() => liveService.send('live:poll_close', { roomId: room.id })}
+                      className="px-2 py-0.5 rounded-md bg-white/10 hover:bg-white/20 text-[10px] font-semibold cursor-pointer"
+                    >
+                      Cerrar
+                    </button>
+                  )}
+                  <button
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setMinimizedPollId(poll.id);
+                    }}
+                    title="Ocultar encuesta"
+                    className="p-0.5 rounded-md hover:bg-white/15 text-slate-300 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-1.5">
+                {poll.options.map(opt => {
+                  const pct = poll.totalVotes > 0 ? Math.round((opt.votes / poll.totalVotes) * 100) : 0;
+                  return (
+                    <button
+                      key={opt.id}
+                      disabled={poll.status !== 'active'}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        if (poll.status === 'active') handleVotePoll(room.id, poll.id, opt.id);
+                      }}
+                      className="relative overflow-hidden px-2 py-1 rounded-xl bg-white/10 hover:bg-white/15 border border-white/10 text-left cursor-pointer disabled:cursor-default"
+                    >
+                      <div
+                        className="absolute inset-y-0 left-0 bg-cyan-500/30 transition-all duration-300"
+                        style={{ width: `${pct}%` }}
+                      />
+                      <div className="relative flex items-center justify-between gap-1 text-[11px]">
+                        <span className="font-semibold truncate">{opt.text}</span>
+                        <span className="font-mono text-[10px] text-cyan-200 tabular-nums shrink-0">{pct}%</span>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )
+        )}
+      </div>
+    );
+  };
 
   const renderBattleHud = (battle: LiveBattle, isHostSide: boolean, hostRoomId: string) => {
     const total = Math.max(1, battle.challengerScore + battle.opponentScore);
@@ -1580,17 +2048,20 @@ export const LiveFeedView: React.FC<LiveFeedViewProps> = ({
             />
           ) : (
             <video
-              ref={previewVideoRef}
+              ref={attachPreviewVideoRef}
               autoPlay
               playsInline
               muted
+              onLoadedMetadata={e => {
+                e.currentTarget.play().catch(() => {});
+              }}
               className={`absolute inset-0 w-full h-full object-cover ${
                 sourceMode === 'camera' && isFrontCamera ? 'scale-x-[-1]' : ''
               }`}
             />
           )}
 
-          <div className="absolute inset-0 bg-gradient-to-b from-black/75 via-black/35 to-black/95 pointer-events-none" />
+          <div className="absolute inset-0 bg-gradient-to-b from-black/35 via-transparent to-black/65 pointer-events-none" />
 
           {/* Header Controls */}
           <div className="relative z-10 px-4 pt-3 pb-2 flex items-center justify-between">
@@ -1599,41 +2070,190 @@ export const LiveFeedView: React.FC<LiveFeedViewProps> = ({
                 stopLocalBroadcastMedia();
                 setViewMode('feed');
               }}
-              className="min-h-[40px] px-3 rounded-xl bg-black/55 hover:bg-black/75 text-white flex items-center gap-1.5 text-xs font-semibold cursor-pointer backdrop-blur-md"
+              className="min-h-[38px] px-3 rounded-xl bg-black/50 hover:bg-black/75 text-white flex items-center gap-1.5 text-xs font-semibold cursor-pointer backdrop-blur-md"
             >
               <ArrowLeft className="w-4 h-4" />
               <span>Volver</span>
             </button>
 
-            <span className="text-sm font-bold text-white tracking-tight">Configurar NAKEIC LIVE</span>
+            <span className="text-xs font-bold text-white/90 tracking-tight px-2.5 py-1 rounded-full bg-black/40 backdrop-blur-md">
+              NAKEIC LIVE
+            </span>
 
             <div className="flex items-center gap-1.5">
               {sourceMode === 'camera' && (
                 <button
                   onClick={() => setIsFrontCamera(!isFrontCamera)}
                   title="Cambiar cámara"
-                  className="min-h-[40px] min-w-[40px] rounded-xl bg-black/55 hover:bg-black/75 text-white flex items-center justify-center cursor-pointer"
+                  className="min-h-[38px] min-w-[38px] rounded-xl bg-black/50 hover:bg-black/75 text-white flex items-center justify-center cursor-pointer"
                 >
                   <RefreshCw className="w-4 h-4" />
                 </button>
               )}
               <button
                 onClick={() => setIsFullscreen(!isFullscreen)}
-                className="min-h-[40px] min-w-[40px] rounded-xl bg-black/55 hover:bg-black/75 text-white flex items-center justify-center cursor-pointer"
+                className="min-h-[38px] min-w-[38px] rounded-xl bg-black/50 hover:bg-black/75 text-white flex items-center justify-center cursor-pointer"
               >
                 {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
               </button>
             </div>
           </div>
 
-          <div className="relative z-10 flex-1 flex flex-col justify-end p-4 gap-3 overflow-y-auto">
+          <div className="relative z-10 mt-auto p-3.5 space-y-2.5 max-h-[68%] overflow-y-auto">
             {hardwareError && (
-              <div className="px-3.5 py-2 rounded-xl bg-amber-500/20 border border-amber-400/40 text-amber-200 text-xs font-medium">
-                {hardwareError}
+              <div className="px-3 py-2 rounded-xl bg-black/75 border border-amber-400/50 text-amber-200 text-xs flex items-center justify-between gap-2 backdrop-blur-md">
+                <span className="flex-1 leading-snug">{hardwareError}</span>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    onClick={() => {
+                      setHardwareError(null);
+                      setSourceMode('camera');
+                      initPreviewMedia('camera', isFrontCamera);
+                    }}
+                    className="px-2 py-1 rounded-lg bg-amber-400 text-slate-950 text-[11px] font-bold cursor-pointer"
+                  >
+                    Reintentar cámara
+                  </button>
+                  <button
+                    onClick={() => setHardwareError(null)}
+                    aria-label="Cerrar aviso"
+                    className="p-1 text-slate-300 hover:text-white cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
               </div>
             )}
 
-            {/* Source Switcher */}
+            {/* Compact Collapsible Title + Options Dock */}
+            <div className="p-2.5 rounded-2xl bg-black/55 border border-white/15 backdrop-blur-md space-y-2">
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  maxLength={100}
+                  value={streamTitle}
+                  onChange={e => setStreamTitle(e.target.value)}
+                  placeholder="Título de tu En Vivo..."
+                  className="flex-1 px-3 py-2 rounded-xl bg-white/10 border border-white/15 text-xs text-white placeholder:text-slate-300 outline-none focus:border-cyan-400"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowAdvancedSetup(prev => !prev)}
+                  className={`px-2.5 py-2 rounded-xl text-xs font-semibold flex items-center gap-1 border cursor-pointer shrink-0 ${
+                    showAdvancedSetup
+                      ? 'bg-cyan-500 text-slate-950 border-cyan-400'
+                      : 'bg-white/10 text-white border-white/15 hover:bg-white/20'
+                  }`}
+                >
+                  <SlidersHorizontal className="w-3.5 h-3.5" />
+                  <span>{showAdvancedSetup ? 'Ocultar' : 'Opciones'}</span>
+                </button>
+              </div>
+
+              {showAdvancedSetup && (
+                <div className="pt-1.5 space-y-2 border-t border-white/10">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <input
+                      type="text"
+                      maxLength={240}
+                      value={streamDescription}
+                      onChange={e => setStreamDescription(e.target.value)}
+                      placeholder="Descripción / Tema (opcional)"
+                      className="w-full px-3 py-1.5 rounded-xl bg-white/10 border border-white/15 text-xs text-white placeholder:text-slate-400 outline-none focus:border-cyan-400"
+                    />
+                    <input
+                      type="url"
+                      value={streamCoverUrl}
+                      onChange={e => setStreamCoverUrl(e.target.value)}
+                      placeholder="Portada URL (opcional)"
+                      className="w-full px-3 py-1.5 rounded-xl bg-white/10 border border-white/15 text-xs text-white placeholder:text-slate-400 outline-none focus:border-cyan-400"
+                    />
+                  </div>
+
+                  {sourceMode === 'studio' && (
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="text"
+                        maxLength={36}
+                        value={studioBannerText}
+                        onChange={e => setStudioBannerText(e.target.value)}
+                        className="flex-1 px-3 py-1.5 rounded-xl bg-white/10 border border-white/15 text-xs text-white outline-none"
+                      />
+                      <div className="flex items-center gap-1">
+                        {['#06B6D4', '#E11D48', '#10B981', '#F59E0B'].map(c => (
+                          <button
+                            key={c}
+                            onClick={() => setStudioAccent(c)}
+                            className={`w-6 h-6 rounded-lg cursor-pointer border-2 ${
+                              studioAccent === c ? 'border-white scale-110' : 'border-transparent'
+                            }`}
+                            style={{ backgroundColor: c }}
+                          />
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+                    {LIVE_CATEGORIES.map(cat => (
+                      <button
+                        key={cat}
+                        onClick={() => setStreamCategory(cat)}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold whitespace-nowrap shrink-0 cursor-pointer ${
+                          streamCategory === cat ? 'bg-cyan-500 text-slate-950' : 'bg-white/10 text-slate-200 hover:bg-white/15'
+                        }`}
+                      >
+                        {cat}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <select
+                      value={joinPolicy}
+                      onChange={e => setJoinPolicy(e.target.value as 'everyone' | 'followers' | 'invite_only')}
+                      className="w-full px-2.5 py-1.5 rounded-xl bg-slate-900 border border-white/15 text-xs text-white outline-none"
+                    >
+                      <option value="everyone">Público (Todos)</option>
+                      <option value="followers">Solo seguidores</option>
+                      <option value="invite_only">Solo invitados</option>
+                    </select>
+                    <select
+                      value={qualityPreset}
+                      onChange={e => setQualityPreset(e.target.value as 'auto' | '720p' | '480p' | '360p')}
+                      className="w-full px-2.5 py-1.5 rounded-xl bg-slate-900 border border-white/15 text-xs text-white outline-none"
+                    >
+                      <option value="auto">Auto (Adaptativo)</option>
+                      <option value="720p">720p HD</option>
+                      <option value="480p">480p Estándar</option>
+                      <option value="360p">360p Ahorro</option>
+                    </select>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2 items-center">
+                    <button
+                      type="button"
+                      onClick={() => setCommentsEnabled(!commentsEnabled)}
+                      className="px-2.5 py-1.5 rounded-xl bg-white/10 border border-white/15 flex items-center justify-between text-[11px] text-white cursor-pointer"
+                    >
+                      <span>Comentarios</span>
+                      <span className={`font-bold ${commentsEnabled ? 'text-emerald-400' : 'text-rose-400'}`}>
+                        {commentsEnabled ? 'Sí' : 'No'}
+                      </span>
+                    </button>
+                    <input
+                      type="text"
+                      value={bannedWordsInput}
+                      onChange={e => setBannedWordsInput(e.target.value)}
+                      placeholder="Filtro palabras (coma)"
+                      className="w-full px-2.5 py-1.5 rounded-xl bg-white/10 border border-white/15 text-[11px] text-white placeholder:text-slate-400 outline-none"
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Compact Source Switcher */}
             <div className="grid grid-cols-3 gap-2">
               {[
                 { id: 'camera', label: 'Cámara', icon: Video },
@@ -1646,154 +2266,25 @@ export const LiveFeedView: React.FC<LiveFeedViewProps> = ({
                   <button
                     key={item.id}
                     onClick={() => setSourceMode(item.id as 'camera' | 'screen' | 'studio')}
-                    className={`min-h-[42px] px-2 py-2 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 border transition-colors cursor-pointer ${
+                    className={`min-h-[38px] px-2 py-1.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 border transition-colors cursor-pointer ${
                       active
                         ? 'bg-rose-600 border-rose-500 text-white'
-                        : 'bg-black/55 border-white/15 text-slate-200 hover:bg-black/75'
+                        : 'bg-black/50 border-white/15 text-slate-200 hover:bg-black/75'
                     }`}
                   >
-                    <Icon className="w-4 h-4 shrink-0" />
+                    <Icon className="w-3.5 h-3.5 shrink-0" />
                     <span className="truncate">{item.label}</span>
                   </button>
                 );
               })}
             </div>
 
-            {/* Stream Details Card */}
-            <div className="p-3.5 rounded-2xl bg-black/70 border border-white/15 backdrop-blur-md space-y-2.5">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-300 mb-1">Título del LIVE</label>
-                  <input
-                    type="text"
-                    maxLength={100}
-                    value={streamTitle}
-                    onChange={e => setStreamTitle(e.target.value)}
-                    placeholder="Ej: Charlando en vivo, música, noticias..."
-                    className="w-full px-3 py-2 rounded-xl bg-white/10 border border-white/15 text-xs text-white placeholder:text-slate-400 outline-none focus:border-cyan-400"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-300 mb-1">Portada opcional (URL)</label>
-                  <input
-                    type="url"
-                    value={streamCoverUrl}
-                    onChange={e => setStreamCoverUrl(e.target.value)}
-                    placeholder="https://..."
-                    className="w-full px-3 py-2 rounded-xl bg-white/10 border border-white/15 text-xs text-white placeholder:text-slate-400 outline-none focus:border-cyan-400"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-semibold text-slate-300 mb-1">Descripción / Tema</label>
-                <input
-                  type="text"
-                  maxLength={240}
-                  value={streamDescription}
-                  onChange={e => setStreamDescription(e.target.value)}
-                  placeholder="Describe brevemente de qué trata tu transmisión"
-                  className="w-full px-3 py-2 rounded-xl bg-white/10 border border-white/15 text-xs text-white placeholder:text-slate-400 outline-none focus:border-cyan-400"
-                />
-              </div>
-
-              {sourceMode === 'studio' && (
-                <div className="flex items-center gap-2">
-                  <input
-                    type="text"
-                    maxLength={36}
-                    value={studioBannerText}
-                    onChange={e => setStudioBannerText(e.target.value)}
-                    className="flex-1 px-3 py-2 rounded-xl bg-white/10 border border-white/15 text-xs text-white outline-none"
-                  />
-                  <div className="flex items-center gap-1">
-                    {['#06B6D4', '#E11D48', '#10B981', '#F59E0B'].map(c => (
-                      <button
-                        key={c}
-                        onClick={() => setStudioAccent(c)}
-                        className={`w-6 h-6 rounded-lg cursor-pointer border-2 ${
-                          studioAccent === c ? 'border-white scale-110' : 'border-transparent'
-                        }`}
-                        style={{ backgroundColor: c }}
-                      />
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              <div>
-                <label className="block text-[11px] font-semibold text-slate-300 mb-1">Categoría</label>
-                <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
-                  {LIVE_CATEGORIES.map(cat => (
-                    <button
-                      key={cat}
-                      onClick={() => setStreamCategory(cat)}
-                      className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold whitespace-nowrap shrink-0 cursor-pointer ${
-                        streamCategory === cat ? 'bg-cyan-500 text-slate-950' : 'bg-white/10 text-slate-200 hover:bg-white/15'
-                      }`}
-                    >
-                      {cat}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {/* Privacy, Quality & Comments Controls */}
-              <div className="grid grid-cols-2 gap-2 pt-1">
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-300 mb-1">Quién puede entrar</label>
-                  <select
-                    value={joinPolicy}
-                    onChange={e => setJoinPolicy(e.target.value as 'everyone' | 'followers' | 'invite_only')}
-                    className="w-full px-2.5 py-2 rounded-xl bg-slate-900 border border-white/15 text-xs text-white outline-none"
-                  >
-                    <option value="everyone">Público (Todos)</option>
-                    <option value="followers">Solo seguidores</option>
-                    <option value="invite_only">Solo invitados</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-300 mb-1">Calidad de video</label>
-                  <select
-                    value={qualityPreset}
-                    onChange={e => setQualityPreset(e.target.value as 'auto' | '720p' | '480p' | '360p')}
-                    className="w-full px-2.5 py-2 rounded-xl bg-slate-900 border border-white/15 text-xs text-white outline-none"
-                  >
-                    <option value="auto">Auto (Adaptativo)</option>
-                    <option value="720p">720p HD</option>
-                    <option value="480p">480p Estándar</option>
-                    <option value="360p">360p Ahorro datos</option>
-                  </select>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 items-center pt-1">
-                <button
-                  type="button"
-                  onClick={() => setCommentsEnabled(!commentsEnabled)}
-                  className="px-3 py-2 rounded-xl bg-white/10 border border-white/15 flex items-center justify-between text-xs text-white cursor-pointer"
-                >
-                  <span>Permitir comentarios</span>
-                  <span className={`font-bold ${commentsEnabled ? 'text-emerald-400' : 'text-rose-400'}`}>
-                    {commentsEnabled ? 'Activados' : 'Desactivados'}
-                  </span>
-                </button>
-                <input
-                  type="text"
-                  value={bannedWordsInput}
-                  onChange={e => setBannedWordsInput(e.target.value)}
-                  placeholder="Filtro palabras (coma): spam, insulto"
-                  className="w-full px-3 py-2 rounded-xl bg-white/10 border border-white/15 text-xs text-white placeholder:text-slate-400 outline-none"
-                />
-              </div>
-            </div>
-
             <button
               onClick={handleStartBroadcast}
               disabled={!isWsConnected}
-              className="w-full min-h-[46px] py-3 px-5 rounded-2xl bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white font-bold text-sm flex items-center justify-center gap-2 shadow-xl shadow-rose-600/30 active:scale-[0.98] transition-all cursor-pointer"
+              className="w-full min-h-[44px] py-2.5 px-5 rounded-2xl bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white font-bold text-sm flex items-center justify-center gap-2 shadow-xl shadow-rose-600/30 active:scale-[0.98] transition-all cursor-pointer"
             >
-              <Radio className="w-5 h-5" />
+              <Radio className="w-4 h-4" />
               <span>{isWsConnected ? 'Iniciar Transmisión En Vivo' : 'Conectando servidor...'}</span>
             </button>
           </div>
@@ -1814,10 +2305,13 @@ export const LiveFeedView: React.FC<LiveFeedViewProps> = ({
             />
           ) : (
             <video
-              ref={previewVideoRef}
+              ref={attachPreviewVideoRef}
               autoPlay
               playsInline
               muted
+              onLoadedMetadata={e => {
+                e.currentTarget.play().catch(() => {});
+              }}
               className={`absolute inset-0 w-full h-full object-cover ${
                 sourceMode === 'camera' && isFrontCamera ? 'scale-x-[-1]' : ''
               } ${isVideoPaused ? 'opacity-20' : 'opacity-100'}`}
@@ -1825,13 +2319,19 @@ export const LiveFeedView: React.FC<LiveFeedViewProps> = ({
           )}
 
           {isVideoPaused && (
-            <div className="absolute inset-0 z-10 flex flex-col items-center justify-center text-white bg-slate-950/75">
+            <div className="absolute inset-0 z-10 flex flex-col items-center justify-center text-white bg-slate-950/60">
               <VideoOff className="w-10 h-10 text-slate-400 mb-2" />
               <p className="text-sm font-semibold">Video en pausa</p>
             </div>
           )}
 
-          <div className="absolute inset-0 bg-gradient-to-b from-black/75 via-transparent to-black/90 pointer-events-none z-10" />
+          <div
+            className={`absolute inset-0 pointer-events-none z-10 transition-opacity ${
+              hideLiveOverlays
+                ? 'bg-gradient-to-b from-black/25 via-transparent to-black/35'
+                : 'bg-gradient-to-b from-black/40 via-transparent to-black/65'
+            }`}
+          />
 
           {/* Floating Hearts */}
           <div className="absolute inset-0 pointer-events-none z-20 overflow-hidden">
@@ -1844,7 +2344,7 @@ export const LiveFeedView: React.FC<LiveFeedViewProps> = ({
 
           {/* Gift Banner */}
           {activeGiftBanner && (
-            <div className={`absolute top-20 left-4 right-4 z-30 flex items-center justify-between gap-2.5 px-3.5 py-2.5 rounded-2xl text-white shadow-xl backdrop-blur-md ${
+            <div className={`animate-nakeic-combo absolute top-20 left-4 right-4 z-30 flex items-center justify-between gap-2.5 px-3.5 py-2.5 rounded-2xl text-white shadow-xl backdrop-blur-md ${
               activeGiftBanner.animation === 'supernova'
                 ? 'bg-gradient-to-r from-amber-500 via-rose-600 to-purple-600 animate-pulse'
                 : 'bg-gradient-to-r from-amber-500/90 to-rose-600/90'
@@ -1858,6 +2358,11 @@ export const LiveFeedView: React.FC<LiveFeedViewProps> = ({
                   </p>
                 </div>
               </div>
+              {(activeGiftBanner.comboCount || 1) > 1 && (
+                <span className="px-2 py-1 rounded-xl bg-black/35 text-amber-200 text-xs font-extrabold font-mono shrink-0">
+                  COMBO x{activeGiftBanner.comboCount}
+                </span>
+              )}
             </div>
           )}
 
@@ -1882,6 +2387,27 @@ export const LiveFeedView: React.FC<LiveFeedViewProps> = ({
             </div>
 
             <div className="flex items-center gap-1.5 shrink-0">
+              {/* Poll creator button */}
+              <button
+                onClick={() => setShowPollModal(true)}
+                title="Crear encuesta en vivo"
+                className="min-h-[38px] min-w-[38px] rounded-xl bg-black/55 text-cyan-300 flex items-center justify-center cursor-pointer border border-white/10"
+              >
+                <BarChart2 className="w-4 h-4" />
+              </button>
+
+              {/* Coin Drop Chest button */}
+              <button
+                onClick={() => {
+                  refreshWalletAndGifts();
+                  setShowDropModal(true);
+                }}
+                title="Lanzar Cofre Sorpresa"
+                className="min-h-[38px] min-w-[38px] rounded-xl bg-black/55 text-amber-300 flex items-center justify-center cursor-pointer border border-white/10"
+              >
+                <PackageOpen className="w-4 h-4" />
+              </button>
+
               {/* Co-host requests button */}
               <button
                 onClick={() => setShowGuestsModal(true)}
@@ -1915,6 +2441,14 @@ export const LiveFeedView: React.FC<LiveFeedViewProps> = ({
                 className="min-h-[38px] min-w-[38px] rounded-xl bg-black/55 text-emerald-400 flex items-center justify-center cursor-pointer border border-white/10"
               >
                 <Shield className="w-4 h-4" />
+              </button>
+
+              <button
+                onClick={() => setHideLiveOverlays(prev => !prev)}
+                title={hideLiveOverlays ? 'Mostrar controles y chat' : 'Vista limpia sin cuadros'}
+                className="min-h-[38px] min-w-[38px] rounded-xl bg-black/55 text-white flex items-center justify-center cursor-pointer border border-white/10"
+              >
+                {hideLiveOverlays ? <Eye className="w-4 h-4 text-cyan-300" /> : <EyeOff className="w-4 h-4" />}
               </button>
 
               <button
@@ -1958,13 +2492,14 @@ export const LiveFeedView: React.FC<LiveFeedViewProps> = ({
             </div>
           )}
 
-          {/* Active Battle HUD & Co-host Tiles */}
+          {/* Hype Meter, Interactive Poll, Cofre Sorpresa, Battle HUD & Co-host Tiles */}
+          {renderHypeAndOverlays(hostingRoom, true)}
           {hostingRoom.activeBattle && renderBattleHud(hostingRoom.activeBattle, true, hostingRoom.id)}
           {renderCoHostGrid(hostingRoom, true)}
 
           {/* Bottom Comments & Controls */}
           <div className="relative z-20 mt-auto p-3 space-y-2">
-            {hostingRoom.pinnedComment && (
+            {!hideLiveOverlays && hostingRoom.pinnedComment && (
               <div className="px-3 py-2 rounded-xl bg-amber-500/25 border border-amber-400/40 text-xs text-white flex items-center justify-between gap-2 backdrop-blur-md">
                 <div className="flex items-center gap-1.5 min-w-0">
                   <Pin className="w-3.5 h-3.5 text-amber-300 shrink-0" />
@@ -1982,26 +2517,28 @@ export const LiveFeedView: React.FC<LiveFeedViewProps> = ({
               </div>
             )}
 
-            <div className="max-h-36 overflow-y-auto space-y-1.5 pr-2">
-              {comments.map(c => (
-                <button
-                  key={c.id}
-                  onClick={() => c.type === 'chat' && setSelectedModComment(c)}
-                  title={c.type === 'chat' ? 'Toca para moderar o fijar' : undefined}
-                  className={`block text-left max-w-[92%] px-2.5 py-1.5 rounded-xl text-xs backdrop-blur-sm ${
-                    c.type === 'gift'
-                      ? 'bg-amber-500/35 text-amber-100 border border-amber-400/30'
-                      : c.type === 'system'
-                      ? 'bg-black/45 text-cyan-200'
-                      : 'bg-black/50 text-white hover:bg-black/70 cursor-pointer'
-                  }`}
-                >
-                  <span className="font-bold text-cyan-300 mr-1.5">{c.userName}</span>
-                  <span>{c.text}</span>
-                </button>
-              ))}
-              <div ref={commentsEndRef} />
-            </div>
+            {!hideLiveOverlays && (
+              <div className="max-h-32 overflow-y-auto space-y-1.5 pr-2">
+                {comments.map(c => (
+                  <button
+                    key={c.id}
+                    onClick={() => c.type === 'chat' && setSelectedModComment(c)}
+                    title={c.type === 'chat' ? 'Toca para moderar o fijar' : undefined}
+                    className={`block text-left max-w-[92%] px-2.5 py-1.5 rounded-xl text-xs backdrop-blur-sm ${
+                      c.type === 'gift'
+                        ? 'bg-amber-500/35 text-amber-100 border border-amber-400/30'
+                        : c.type === 'system'
+                        ? 'bg-black/45 text-cyan-200'
+                        : 'bg-black/50 text-white hover:bg-black/70 cursor-pointer'
+                    }`}
+                  >
+                    <span className="font-bold text-cyan-300 mr-1.5">{c.userName}</span>
+                    <span>{c.text}</span>
+                  </button>
+                ))}
+                <div ref={commentsEndRef} />
+              </div>
+            )}
 
             <div className="flex items-center gap-2">
               <form onSubmit={handleSendComment} className="flex-1 flex items-center gap-1.5">
@@ -2332,9 +2869,23 @@ export const LiveFeedView: React.FC<LiveFeedViewProps> = ({
          ============================================================ */}
       {viewMode === 'feed' && (
         <div
-          className="flex-1 flex flex-col relative bg-black overflow-hidden select-none"
-          onTouchStart={handleTouchStart}
-          onTouchEnd={handleTouchEnd}
+          className={`flex-1 flex flex-col relative bg-black overflow-hidden select-none ${
+            dragOffsetY === 0 ? 'transition-transform duration-200 ease-out' : ''
+          }`}
+          style={{
+            touchAction: rooms.length > 1 ? 'none' : 'auto',
+            transform: dragOffsetY !== 0 ? `translateY(${dragOffsetY * 0.35}px)` : undefined
+          }}
+          onPointerDownCapture={() => {
+            audioPlayerRef.current?.resume().then(ok => {
+              if (ok) setAudioNeedsUnlock(false);
+            }).catch(() => {});
+          }}
+          onPointerDown={handleFeedPointerDown}
+          onPointerMove={handleFeedPointerMove}
+          onPointerUp={(e) => finishFeedSwipe(e.clientY)}
+          onPointerCancel={() => finishFeedSwipe(null)}
+          onWheel={handleFeedWheel}
         >
           {rooms.length === 0 || !displayRoom ? (
             <div className="flex-1 flex flex-col items-center justify-center p-6 text-center bg-gradient-to-b from-slate-900 via-slate-950 to-black text-white">
@@ -2415,7 +2966,13 @@ export const LiveFeedView: React.FC<LiveFeedViewProps> = ({
                 )}
               </div>
 
-              <div className="absolute inset-0 bg-gradient-to-b from-black/75 via-transparent to-black/90 pointer-events-none z-10" />
+              <div
+                className={`absolute inset-0 pointer-events-none z-10 transition-opacity ${
+                  hideLiveOverlays
+                    ? 'bg-gradient-to-b from-black/25 via-transparent to-black/35'
+                    : 'bg-gradient-to-b from-black/40 via-transparent to-black/65'
+                }`}
+              />
 
               {/* Floating Hearts */}
               <div className="absolute inset-0 pointer-events-none z-20 overflow-hidden">
@@ -2428,18 +2985,25 @@ export const LiveFeedView: React.FC<LiveFeedViewProps> = ({
 
               {/* Gift Arrival Banner */}
               {activeGiftBanner && (
-                <div className={`absolute top-20 left-3 right-16 z-30 flex items-center gap-2.5 px-3.5 py-2 rounded-2xl text-white shadow-xl ${
+                <div className={`animate-nakeic-combo absolute top-20 left-3 right-16 z-30 flex items-center justify-between gap-2.5 px-3.5 py-2 rounded-2xl text-white shadow-xl ${
                   activeGiftBanner.animation === 'supernova'
                     ? 'bg-gradient-to-r from-amber-500 via-rose-600 to-purple-600 animate-pulse'
                     : 'bg-gradient-to-r from-amber-500/95 to-rose-600/95'
                 }`}>
-                  <span className="text-2xl">{activeGiftBanner.giftEmoji}</span>
-                  <div className="min-w-0">
-                    <p className="text-xs font-bold truncate">{activeGiftBanner.userName}</p>
-                    <p className="text-[11px] opacity-95">
-                      Envió {activeGiftBanner.giftName}{activeGiftBanner.quantity > 1 ? ` x${activeGiftBanner.quantity}` : ''} (+{activeGiftBanner.coins} Coins)
-                    </p>
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <span className="text-2xl">{activeGiftBanner.giftEmoji}</span>
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold truncate">{activeGiftBanner.userName}</p>
+                      <p className="text-[11px] opacity-95">
+                        Envió {activeGiftBanner.giftName}{activeGiftBanner.quantity > 1 ? ` x${activeGiftBanner.quantity}` : ''} (+{activeGiftBanner.coins} Coins)
+                      </p>
+                    </div>
                   </div>
+                  {(activeGiftBanner.comboCount || 1) > 1 && (
+                    <span className="px-2 py-0.5 rounded-lg bg-black/35 text-amber-200 text-[11px] font-extrabold font-mono shrink-0">
+                      COMBO x{activeGiftBanner.comboCount}
+                    </span>
+                  )}
                 </div>
               )}
 
@@ -2497,6 +3061,14 @@ export const LiveFeedView: React.FC<LiveFeedViewProps> = ({
                   </button>
 
                   <button
+                    onClick={() => setHideLiveOverlays(prev => !prev)}
+                    title={hideLiveOverlays ? 'Mostrar HUD' : 'Vista limpia sin cuadros'}
+                    className="min-h-[36px] min-w-[36px] rounded-xl bg-black/55 hover:bg-black/75 text-white flex items-center justify-center border border-white/10 cursor-pointer"
+                  >
+                    {hideLiveOverlays ? <Eye className="w-4 h-4 text-cyan-300" /> : <EyeOff className="w-4 h-4" />}
+                  </button>
+
+                  <button
                     onClick={() => setIsFullscreen(!isFullscreen)}
                     className="min-h-[36px] min-w-[36px] rounded-xl bg-black/55 hover:bg-black/75 text-white flex items-center justify-center border border-white/10 cursor-pointer"
                   >
@@ -2543,23 +3115,25 @@ export const LiveFeedView: React.FC<LiveFeedViewProps> = ({
                 </div>
               )}
 
-              {/* Active Battle HUD & Split-Screen Co-hosts for Viewer */}
+              {/* Hype Meter, Poll, Cofre Sorpresa, Battle HUD & Split-Screen Co-hosts for Viewer */}
+              {renderHypeAndOverlays(displayRoom, false)}
               {displayRoom.activeBattle && renderBattleHud(displayRoom.activeBattle, false, displayRoom.id)}
               {renderCoHostGrid(displayRoom, false)}
 
               {audioNeedsUnlock && !isViewerMuted && (
-                <div className="relative z-20 mx-auto mt-3">
+                <div className="relative z-20 mx-3 mt-auto mb-1">
                   <button
                     onClick={handleUnlockAudio}
-                    className="px-3.5 py-1.5 rounded-full bg-black/70 hover:bg-black/85 border border-white/20 text-white text-xs font-semibold flex items-center gap-1.5 backdrop-blur-md cursor-pointer"
+                    className="px-3 py-1 rounded-full bg-black/70 hover:bg-black/85 border border-white/20 text-white text-[11px] font-semibold inline-flex items-center gap-1.5 backdrop-blur-md cursor-pointer"
                   >
                     <Volume2 className="w-3.5 h-3.5 text-cyan-400" />
-                    <span>Tocar para activar audio en vivo</span>
+                    <span>Activar audio</span>
                   </button>
                 </div>
               )}
 
               {/* RIGHT-SIDE VERTICAL ACTION RAIL */}
+              {!hideLiveOverlays && (
               <div className="absolute right-2.5 bottom-20 z-20 flex flex-col items-center gap-2.5">
                 {rooms.length > 1 && (
                   <div className="flex flex-col items-center gap-1 mb-0.5">
@@ -2599,6 +3173,20 @@ export const LiveFeedView: React.FC<LiveFeedViewProps> = ({
                     <Gift className="w-5 h-5 text-amber-400" />
                   </span>
                   <span className="text-[10px] font-semibold tabular-nums">{displayRoom.giftsCount}</span>
+                </button>
+
+                <button
+                  onClick={() => {
+                    refreshWalletAndGifts();
+                    setShowDropModal(true);
+                  }}
+                  title="Lanzar Cofre Sorpresa de NAKEIC Coins"
+                  className="flex flex-col items-center gap-0.5 text-white cursor-pointer group"
+                >
+                  <span className="min-h-[42px] min-w-[42px] rounded-full bg-black/55 group-hover:bg-orange-500/80 border border-white/15 flex items-center justify-center">
+                    <PackageOpen className="w-4 h-4 text-amber-300" />
+                  </span>
+                  <span className="text-[10px] font-semibold">Cofre</span>
                 </button>
 
                 {displayRoom.hostId !== currentUser.id && !isViewerCoHost && (
@@ -2648,8 +3236,10 @@ export const LiveFeedView: React.FC<LiveFeedViewProps> = ({
                   </span>
                 </button>
               </div>
+              )}
 
               {/* BOTTOM-LEFT: TITLE + PINNED + REAL-TIME CHAT + INPUT */}
+              {!hideLiveOverlays && (
               <div className="relative z-20 mt-auto p-3 pr-16 space-y-2">
                 <div className="space-y-0.5">
                   <p className="text-sm font-bold text-white leading-snug line-clamp-2">{displayRoom.title}</p>
@@ -2667,7 +3257,11 @@ export const LiveFeedView: React.FC<LiveFeedViewProps> = ({
                   </div>
                 )}
 
-                <div className="max-h-32 overflow-y-auto space-y-1 pr-1">
+                <div
+                  data-no-swipe="true"
+                  className="max-h-32 overflow-y-auto space-y-1 pr-1"
+                  style={{ touchAction: 'pan-y' }}
+                >
                   {comments.map(c => (
                     <div
                       key={c.id}
@@ -2714,6 +3308,7 @@ export const LiveFeedView: React.FC<LiveFeedViewProps> = ({
                   </button>
                 </form>
               </div>
+              )}
             </>
           )}
         </div>
@@ -3195,6 +3790,149 @@ export const LiveFeedView: React.FC<LiveFeedViewProps> = ({
                 );
               })}
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* ============================================================
+          MODAL: CREATE INTERACTIVE POLL (HOST)
+         ============================================================ */}
+      {showPollModal && hostingRoom && (
+        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/70 backdrop-blur-xs p-0 sm:p-4">
+          <div className="w-full max-w-sm rounded-t-3xl sm:rounded-3xl bg-slate-900 border border-white/15 p-4 space-y-3 text-white">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-bold flex items-center gap-1.5">
+                <BarChart2 className="w-4 h-4 text-cyan-400" />
+                <span>Nueva Encuesta en Vivo</span>
+              </h3>
+              <button onClick={() => setShowPollModal(false)} className="p-1.5 rounded-xl hover:bg-white/10 cursor-pointer">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div>
+              <label className="block text-[11px] text-slate-300 font-semibold mb-1">Pregunta para la audiencia</label>
+              <input
+                type="text"
+                maxLength={140}
+                value={pollQuestion}
+                onChange={e => setPollQuestion(e.target.value)}
+                placeholder="¿Qué tema tocamos ahora?"
+                className="w-full px-3 py-2 rounded-xl bg-white/10 border border-white/15 text-xs text-white outline-none focus:border-cyan-400"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <label className="text-[11px] text-slate-300 font-semibold">Opciones (2 a 4)</label>
+                {pollOptions.length < 4 && (
+                  <button
+                    onClick={() => setPollOptions(prev => [...prev, ''])}
+                    className="text-[11px] font-bold text-cyan-400 hover:underline cursor-pointer"
+                  >
+                    + Añadir opción
+                  </button>
+                )}
+              </div>
+              {pollOptions.map((opt, idx) => (
+                <div key={idx} className="flex items-center gap-1.5">
+                  <input
+                    type="text"
+                    maxLength={60}
+                    value={opt}
+                    onChange={e =>
+                      setPollOptions(prev => prev.map((v, i) => (i === idx ? e.target.value : v)))
+                    }
+                    placeholder={`Opción ${idx + 1}`}
+                    className="flex-1 px-3 py-2 rounded-xl bg-white/10 border border-white/15 text-xs text-white outline-none focus:border-cyan-400"
+                  />
+                  {pollOptions.length > 2 && (
+                    <button
+                      onClick={() => setPollOptions(prev => prev.filter((_, i) => i !== idx))}
+                      className="p-2 rounded-xl bg-white/10 hover:bg-rose-500/20 text-slate-300 cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+
+            <button
+              onClick={handleCreatePoll}
+              className="w-full min-h-[42px] rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-xs cursor-pointer"
+            >
+              Lanzar Encuesta (90s)
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* ============================================================
+          MODAL: CREATE COFRE SORPRESA (COIN DROP)
+         ============================================================ */}
+      {showDropModal && (hostingRoom || displayRoom) && (
+        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/70 backdrop-blur-xs p-0 sm:p-4">
+          <div className="w-full max-w-sm rounded-t-3xl sm:rounded-3xl bg-slate-900 border border-white/15 p-4 space-y-3 text-white">
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="text-sm font-bold flex items-center gap-1.5">
+                  <PackageOpen className="w-4 h-4 text-amber-400" />
+                  <span>Lanzar Cofre Sorpresa</span>
+                </h3>
+                <p className="text-[11px] text-amber-300 font-semibold">
+                  Saldo: {walletCoins !== null ? `${walletCoins} NAKEIC Coins` : 'Inicia sesión verificada'}
+                </p>
+              </div>
+              <button onClick={() => setShowDropModal(false)} className="p-1.5 rounded-xl hover:bg-white/10 cursor-pointer">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <p className="text-[11px] text-slate-300 leading-relaxed">
+              Reparte NAKEIC Coins reales desde tu billetera entre los espectadores más rápidos de esta sala.
+            </p>
+
+            <div>
+              <label className="block text-[11px] text-slate-300 font-semibold mb-1">Total de NAKEIC Coins a repartir</label>
+              <div className="grid grid-cols-4 gap-1.5">
+                {[10, 20, 50, 100].map(val => (
+                  <button
+                    key={val}
+                    onClick={() => setDropCoins(val)}
+                    className={`py-2 rounded-xl text-xs font-bold cursor-pointer ${
+                      dropCoins === val ? 'bg-amber-400 text-slate-950' : 'bg-white/10 text-white'
+                    }`}
+                  >
+                    {val}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-[11px] text-slate-300 font-semibold mb-1">Cantidad de ganadores</label>
+              <div className="grid grid-cols-4 gap-1.5">
+                {[3, 5, 10, 15].map(cnt => (
+                  <button
+                    key={cnt}
+                    onClick={() => setDropSlots(cnt)}
+                    className={`py-2 rounded-xl text-xs font-bold cursor-pointer ${
+                      dropSlots === cnt ? 'bg-cyan-500 text-slate-950' : 'bg-white/10 text-white'
+                    }`}
+                  >
+                    {cnt}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <button
+              onClick={handleCreateDrop}
+              className="w-full min-h-[42px] rounded-xl bg-gradient-to-r from-amber-400 to-rose-500 text-slate-950 font-extrabold text-xs cursor-pointer"
+            >
+              Lanzar Cofre ({dropCoins} Coins)
+            </button>
           </div>
         </div>
       )}

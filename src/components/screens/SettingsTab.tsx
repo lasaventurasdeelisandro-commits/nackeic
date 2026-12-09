@@ -31,6 +31,7 @@ import {
 import { useApp } from '../../context/AppContext';
 import { DownloadApkModal } from '../modals/DownloadApkModal';
 import { CoinPackage, WalletAccount, WalletTransaction, PayoutRequest } from '../../types';
+import { soundEffects } from '../../services/soundEffects';
 
 const formatBytes = (bytes: number): string => {
   if (!bytes || bytes <= 0) return '0 KB';
@@ -85,6 +86,7 @@ export const SettingsTab: React.FC = () => {
   const [reactionNotifications, setReactionNotifications] = useState<boolean>(true);
   const [groupSound, setGroupSound] = useState<boolean>(true);
   const [callVibrate, setCallVibrate] = useState<boolean>(true);
+  const [soundsEnabled, setSoundsEnabled] = useState<boolean>(() => soundEffects.isEnabled());
 
   // Backup states
   const [backupFrequency, setBackupFrequency] = useState<'daily' | 'weekly' | 'monthly' | 'never'>('daily');
@@ -1332,6 +1334,15 @@ export const SettingsTab: React.FC = () => {
         <div className="flex-1 overflow-y-auto px-4 py-4 space-y-3 text-xs">
           {[
             { title: 'Tonos de conversación', desc: 'Reproducir sonidos para mensajes entrantes', val: messageSound, set: setMessageSound },
+            {
+              title: 'Efectos interactivos (Pulso, Regalos y Cofres)',
+              desc: 'Sonidos sutiles al reclamar rachas diarias, combos LIVE o abrir cofres',
+              val: soundsEnabled,
+              set: (next: boolean) => {
+                setSoundsEnabled(next);
+                soundEffects.setEnabled(next);
+              }
+            },
             { title: 'Notificaciones de reacciones', desc: 'Mostrar alertas cuando reaccionen a tus mensajes', val: reactionNotifications, set: setReactionNotifications },
             { title: 'Sonido en grupos', desc: 'Notificar mensajes enviados en grupos', val: groupSound, set: setGroupSound },
             { title: 'Vibración en llamadas', desc: 'Vibrar al recibir llamadas WebRTC de voz o video', val: callVibrate, set: setCallVibrate }

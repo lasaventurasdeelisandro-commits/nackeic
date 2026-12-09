@@ -356,6 +356,256 @@ export class NakeicRepository {
       [log.id, log.roomId, log.actorUserId, log.targetUserId || null, log.action, log.reason || null, log.durationSeconds || 0, log.createdAt]
     );
   }
+
+  // --- Conversations + Participants Transactional Save ---
+  async saveConversation(conv: ConversationEntity): Promise<void> {
+    if (!this.isPgAvailable) return;
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query(
+        `INSERT INTO conversations (id, type, title, avatar_url, is_channel, is_business, is_saved_messages, is_pinned, disappearing_duration_seconds, last_message_text, last_message_time, created_at, updated_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+         ON CONFLICT (id) DO UPDATE SET
+           title = EXCLUDED.title,
+           is_pinned = EXCLUDED.is_pinned,
+           disappearing_duration_seconds = EXCLUDED.disappearing_duration_seconds,
+           last_message_text = EXCLUDED.last_message_text,
+           last_message_time = EXCLUDED.last_message_time,
+           updated_at = EXCLUDED.updated_at`,
+        [
+          conv.id,
+          conv.type,
+          conv.title || null,
+          conv.avatarUrl || null,
+          !!conv.isChannel,
+          !!conv.isBusiness,
+          !!conv.isSavedMessages,
+          !!conv.isPinned,
+          conv.disappearingDurationSeconds || 0,
+          conv.lastMessageText || '',
+          conv.lastMessageTime || Date.now(),
+          conv.createdAt,
+          conv.updatedAt
+        ]
+      );
+      for (const pid of conv.participantIds) {
+        await client.query(
+          `INSERT INTO conversation_participants (conversation_id, user_id, joined_at)
+           VALUES ($1, $2, $3)
+           ON CONFLICT (conversation_id, user_id) DO NOTHING`,
+          [conv.id, pid, conv.createdAt]
+        );
+      }
+      await client.query('COMMIT');
+    } catch {
+      await client.query('ROLLBACK').catch(() => {});
+    } finally {
+      client.release();
+    }
+  }
+
+  // --- Statuses, Privacy, FCM & Reports ---
+  async saveStatus(status: {
+    id: string;
+    userId: string;
+    mediaUrl?: string;
+    textCaption?: string;
+    bgHex?: string;
+    privacy: string;
+    createdAt: number;
+    expiresAt: number;
+  }): Promise<void> {
+    if (!this.isPgAvailable) return;
+    await this.pool.query(
+      `INSERT INTO statuses (id, user_id, media_url, text_caption, bg_hex, privacy, created_at, expires_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+       ON CONFLICT (id) DO NOTHING`,
+      [status.id, status.userId, status.mediaUrl || null, status.textCaption || null, status.bgHex || '#0077B6', status.privacy, status.createdAt, status.expiresAt]
+    );
+  }
+
+  async savePrivacySettings(userId: string, s: {
+    lastSeenVisibility: string;
+    profilePhotoVisibility: string;
+    readReceiptsEnabled: boolean;
+    statusVisibility: string;
+    disappearingDefaultSeconds: number;
+  }): Promise<void> {
+    if (!this.isPgAvailable) return;
+    await this.pool.query(
+      `INSERT INTO user_privacy_settings (user_id, last_seen_visibility, profile_photo_visibility, read_receipts_enabled, status_visibility, disappearing_default_seconds)
+       VALUES ($1,$2,$3,$4,$5,$6)
+       ON CONFLICT (user_id) DO UPDATE SET
+         last_seen_visibility = EXCLUDED.last_seen_visibility,
+         profile_photo_visibility = EXCLUDED.profile_photo_visibility,
+         read_receipts_enabled = EXCLUDED.read_receipts_enabled,
+         status_visibility = EXCLUDED.status_visibility,
+         disappearing_default_seconds = EXCLUDED.disappearing_default_seconds`,
+      [userId, s.lastSeenVisibility, s.profilePhotoVisibility, s.readReceiptsEnabled, s.statusVisibility, s.disappearingDefaultSeconds]
+    );
+  }
+
+  async saveReport(r: {
+    id: string;
+    reporterId: string;
+    targetType: string;
+    targetId: string;
+    reason: string;
+    details?: string;
+    status: string;
+    createdAt: number;
+  }): Promise<void> {
+    if (!this.isPgAvailable) return;
+    await this.pool.query(
+      `INSERT INTO user_reports (id, reporter_id, target_type, target_id, reason, details, status, created_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+       ON CONFLICT (id) DO NOTHING`,
+      [r.id, r.reporterId, r.targetType, r.targetId, r.reason, r.details || null, r.status, r.createdAt]
+    );
+  }
+
+  async saveDeviceFcmToken(userId: string, fcmToken: string, platform = 'android'): Promise<void> {
+    if (!this.isPgAvailable) return;
+    await this.pool.query(
+      `INSERT INTO device_fcm_tokens (user_id, fcm_token, platform, updated_at)
+       VALUES ($1,$2,$3,$4)
+       ON CONFLICT (fcm_token) DO UPDATE SET
+         user_id = EXCLUDED.user_id,
+         updated_at = EXCLUDED.updated_at`,
+      [userId, fcmToken, platform, Date.now()]
+    );
+  }
+
+  // --- E2EE Key Bundles ---
+  async saveE2eeBundle(bundle: {
+    userId: string;
+    algorithm: string;
+    identityPublicKey: string;
+    signedPreKey?: string;
+    safetyFingerprint: string;
+    updatedAt: number;
+  }): Promise<void> {
+    if (!this.isPgAvailable) return;
+    await this.pool.query(
+      `INSERT INTO e2ee_key_bundles (user_id, algorithm, identity_public_key, signed_pre_key, safety_fingerprint, updated_at)
+       VALUES ($1,$2,$3,$4,$5,$6)
+       ON CONFLICT (user_id) DO UPDATE SET
+         algorithm = EXCLUDED.algorithm,
+         identity_public_key = EXCLUDED.identity_public_key,
+         signed_pre_key = EXCLUDED.signed_pre_key,
+         safety_fingerprint = EXCLUDED.safety_fingerprint,
+         updated_at = EXCLUDED.updated_at`,
+      [bundle.userId, bundle.algorithm, bundle.identityPublicKey, bundle.signedPreKey || null, bundle.safetyFingerprint, bundle.updatedAt]
+    );
+  }
+
+  // --- Pulso Diario (Engagement, Streaks & Missions) ---
+  async saveUserEngagement(p: {
+    userId: string;
+    streakDays: number;
+    bestStreak: number;
+    lastCheckInDate: string | null;
+    xp: number;
+    level: number;
+    tier: string;
+    totalCheckIns: number;
+    missionsDate: string;
+    missions: any[];
+    updatedAt: number;
+  }): Promise<void> {
+    if (!this.isPgAvailable) return;
+    await this.pool.query(
+      `INSERT INTO user_engagement (
+         user_id, streak_days, best_streak, last_check_in_date, xp, level, tier,
+         total_check_ins, missions_date, missions_json, updated_at
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11)
+       ON CONFLICT (user_id) DO UPDATE SET
+         streak_days = EXCLUDED.streak_days,
+         best_streak = EXCLUDED.best_streak,
+         last_check_in_date = EXCLUDED.last_check_in_date,
+         xp = EXCLUDED.xp,
+         level = EXCLUDED.level,
+         tier = EXCLUDED.tier,
+         total_check_ins = EXCLUDED.total_check_ins,
+         missions_date = EXCLUDED.missions_date,
+         missions_json = EXCLUDED.missions_json,
+         updated_at = EXCLUDED.updated_at`,
+      [
+        p.userId,
+        p.streakDays,
+        p.bestStreak,
+        p.lastCheckInDate,
+        p.xp,
+        p.level,
+        p.tier,
+        p.totalCheckIns,
+        p.missionsDate,
+        JSON.stringify(p.missions || []),
+        p.updatedAt
+      ]
+    );
+  }
+
+  async saveLivePoll(poll: {
+    id: string;
+    roomId: string;
+    hostId: string;
+    question: string;
+    options: any[];
+    status: string;
+    createdAt: number;
+    closesAt: number;
+  }): Promise<void> {
+    if (!this.isPgAvailable) return;
+    await this.pool.query(
+      `INSERT INTO live_polls (id, room_id, host_id, question, options_json, status, created_at, closes_at)
+       VALUES ($1,$2,$3,$4,$5::jsonb,$6,$7,$8)
+       ON CONFLICT (id) DO UPDATE SET
+         options_json = EXCLUDED.options_json,
+         status = EXCLUDED.status`,
+      [poll.id, poll.roomId, poll.hostId, poll.question, JSON.stringify(poll.options || []), poll.status, poll.createdAt, poll.closesAt]
+    );
+  }
+
+  async saveLiveCoinDrop(drop: {
+    id: string;
+    roomId: string;
+    sponsorUserId: string;
+    sponsorName: string;
+    totalCoins: number;
+    remainingCoins: number;
+    totalSlots: number;
+    claimedCount: number;
+    status: string;
+    createdAt: number;
+    expiresAt: number;
+  }): Promise<void> {
+    if (!this.isPgAvailable) return;
+    await this.pool.query(
+      `INSERT INTO live_coin_drops (
+         id, room_id, sponsor_user_id, sponsor_name, total_coins, remaining_coins,
+         total_slots, claimed_count, status, created_at, expires_at
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+       ON CONFLICT (id) DO UPDATE SET
+         remaining_coins = EXCLUDED.remaining_coins,
+         claimed_count = EXCLUDED.claimed_count,
+         status = EXCLUDED.status`,
+      [
+        drop.id,
+        drop.roomId,
+        drop.sponsorUserId,
+        drop.sponsorName,
+        drop.totalCoins,
+        drop.remainingCoins,
+        drop.totalSlots,
+        drop.claimedCount,
+        drop.status,
+        drop.createdAt,
+        drop.expiresAt
+      ]
+    );
+  }
 }
 
 export const nakeicRepository = new NakeicRepository();

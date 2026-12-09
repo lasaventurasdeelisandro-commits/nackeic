@@ -9,19 +9,55 @@ import {
   Contact,
   ActiveCallState,
   MessageType,
-  ChannelItem
+  ChannelItem,
+  LiveStreamRoom
 } from '../types';
-import {
-  CURRENT_USER,
-  PRESET_THEMES,
-  INITIAL_CONVERSATIONS,
-  INITIAL_MESSAGES,
-  INITIAL_CALLS,
-  INITIAL_STATUSES,
-  INITIAL_CONTACTS,
-  INITIAL_CHANNELS
-} from '../data/mockData';
+import { PRESET_THEMES } from '../data/appConfig';
 import { realtime } from '../services/realtimeService';
+import { liveService } from '../services/liveService';
+import { ensureClientE2eeIdentity } from '../services/e2eeService';
+import { signOut } from 'firebase/auth';
+import { auth } from '../firebase';
+
+const memoryStorageFallback: Record<string, string> = {};
+
+const safeStorageGet = (key: string): string | null => {
+  try {
+    return window.localStorage.getItem(key) ?? memoryStorageFallback[key] ?? null;
+  } catch {
+    return memoryStorageFallback[key] ?? null;
+  }
+};
+
+const safeStorageSet = (key: string, value: string) => {
+  memoryStorageFallback[key] = value;
+  try {
+    window.localStorage.setItem(key, value);
+  } catch {
+    // ignore storage restrictions in mobile private mode
+  }
+};
+
+const safeStorageRemove = (key: string) => {
+  delete memoryStorageFallback[key];
+  try {
+    window.localStorage.removeItem(key);
+  } catch {
+    // ignore
+  }
+};
+
+const EMPTY_USER: User = {
+  id: '',
+  phoneNumber: '',
+  displayName: '',
+  username: '',
+  bio: '',
+  avatarUrl: '',
+  isOnline: false,
+  lastSeen: '',
+  fingerprint: ''
+};
 
 interface AppContextType {
   // Theme & Appearance
@@ -30,13 +66,18 @@ interface AppContextType {
   updateThemeColors: (updates: Partial<ThemeConfig>) => void;
   presetThemes: ThemeConfig[];
 
-  // User
+  // User & Auth
+  isAuthenticated: boolean;
   currentUser: User;
   updateCurrentUser: (updates: Partial<User>) => void;
   applyAuthenticatedSession: (user: Partial<User>, token?: string) => void;
   logoutSession: () => Promise<void>;
-  registerOrSwitchUser: (userData: { phoneNumber: string; displayName: string; username?: string; bio?: string; avatarUrl?: string }) => Promise<void>;
+  registerOrSwitchUser: (userData: { phoneNumber: string; displayName: string; username?: string; bio?: string; avatarUrl?: string; otpCode?: string }) => Promise<void>;
   availableUsers: User[];
+  activeLiveRooms: LiveStreamRoom[];
+  pendingLiveNav: { roomId?: string; startBroadcast?: boolean; ts: number } | null;
+  openLiveRoom: (roomId?: string, startBroadcast?: boolean) => void;
+  clearPendingLiveNav: () => void;
   liveToastNotification: { roomId: string; creatorName: string; title: string; category?: string } | null;
   dismissLiveToast: () => void;
 
@@ -140,19 +181,37 @@ const AppContext = createContext<AppContextType | undefined>(undefined);
 
 export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
   const [theme, setThemeState] = useState<ThemeConfig>(() => {
-    const saved = localStorage.getItem('nakeic_theme');
+    const saved = safeStorageGet('nakeic_theme');
     if (saved) {
       try { return JSON.parse(saved); } catch (e) { /* ignore */ }
     }
     return PRESET_THEMES[0];
   });
 
-  const [currentUser, setCurrentUser] = useState<User>(() => {
-    const saved = localStorage.getItem('nakeic_user');
-    if (saved) {
-      try { return JSON.parse(saved); } catch (e) { /* ignore */ }
+  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(() => {
+    const token = safeStorageGet('nakeic_auth_token');
+    const saved = safeStorageGet('nakeic_user');
+    if (!token || !saved) return false;
+    try {
+      const parsed = JSON.parse(saved);
+      return Boolean(parsed && parsed.id && parsed.id !== 'user_me');
+    } catch {
+      return false;
     }
-    return CURRENT_USER;
+  });
+
+  const [currentUser, setCurrentUser] = useState<User>(() => {
+    const token = safeStorageGet('nakeic_auth_token');
+    const saved = safeStorageGet('nakeic_user');
+    if (token && saved) {
+      try {
+        const parsed = JSON.parse(saved);
+        if (parsed && parsed.id && parsed.id !== 'user_me') {
+          return parsed;
+        }
+      } catch (e) { /* ignore */ }
+    }
+    return EMPTY_USER;
   });
 
   const [availableUsers, setAvailableUsers] = useState<User[]>([]);
@@ -163,15 +222,17 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const [isNewChatModalOpen, setIsNewChatModalOpen] = useState<boolean>(false);
   const [isNewGroupModalOpen, setIsNewGroupModalOpen] = useState<boolean>(false);
 
-  const [conversations, setConversations] = useState<Conversation[]>(INITIAL_CONVERSATIONS);
-  const [messages, setMessages] = useState<Record<string, Message[]>>(INITIAL_MESSAGES);
-  const [calls, setCalls] = useState<CallRecord[]>(INITIAL_CALLS);
-  const [statuses, setStatuses] = useState<EphemeralStatus[]>(INITIAL_STATUSES);
-  const [contacts, setContacts] = useState<Contact[]>(INITIAL_CONTACTS);
-  const [channels, setChannels] = useState<ChannelItem[]>(INITIAL_CHANNELS);
+  const [conversations, setConversations] = useState<Conversation[]>([]);
+  const [messages, setMessages] = useState<Record<string, Message[]>>({});
+  const [calls, setCalls] = useState<CallRecord[]>([]);
+  const [statuses, setStatuses] = useState<EphemeralStatus[]>([]);
+  const [contacts, setContacts] = useState<Contact[]>([]);
+  const [channels, setChannels] = useState<ChannelItem[]>([]);
 
   const [isOffline, setIsOffline] = useState<boolean>(false);
   const [isConnectedToServer, setIsConnectedToServer] = useState<boolean>(false);
+  const [activeLiveRooms, setActiveLiveRooms] = useState<LiveStreamRoom[]>([]);
+  const [pendingLiveNav, setPendingLiveNav] = useState<{ roomId?: string; startBroadcast?: boolean; ts: number } | null>(null);
   const [liveToastNotification, setLiveToastNotification] = useState<{ roomId: string; creatorName: string; title: string; category?: string } | null>(null);
   const [voiceError, setVoiceError] = useState<string | null>(null);
 
@@ -208,13 +269,13 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
   const setTheme = (newTheme: ThemeConfig) => {
     setThemeState(newTheme);
-    localStorage.setItem('nakeic_theme', JSON.stringify(newTheme));
+    safeStorageSet('nakeic_theme', JSON.stringify(newTheme));
   };
 
   const updateThemeColors = (updates: Partial<ThemeConfig>) => {
     setThemeState(prev => {
       const updated = { ...prev, ...updates };
-      localStorage.setItem('nakeic_theme', JSON.stringify(updated));
+      safeStorageSet('nakeic_theme', JSON.stringify(updated));
       return updated;
     });
   };
@@ -222,32 +283,43 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const updateCurrentUser = (updates: Partial<User>) => {
     setCurrentUser(prev => {
       const next = { ...prev, ...updates };
-      localStorage.setItem('nakeic_user', JSON.stringify(next));
+      safeStorageSet('nakeic_user', JSON.stringify(next));
       return next;
     });
   };
 
   // Helper to obtain client Bearer authorization header
   const getAuthHeaders = (): Record<string, string> => {
-    const token = localStorage.getItem('nakeic_auth_token');
+    const token = safeStorageGet('nakeic_auth_token');
     return token ? { 'Authorization': `Bearer ${token}` } : {};
   };
 
   const applyAuthenticatedSession = (userData: Partial<User>, token?: string) => {
     if (token) {
-      localStorage.setItem('nakeic_auth_token', token);
+      safeStorageSet('nakeic_auth_token', token);
     }
     const fullUser: User = {
-      ...currentUser,
+      ...EMPTY_USER,
       ...userData,
       isOnline: true,
       lastSeen: 'En línea'
     };
     setCurrentUser(fullUser);
-    localStorage.setItem('nakeic_user', JSON.stringify(fullUser));
+    setIsAuthenticated(true);
+    safeStorageSet('nakeic_user', JSON.stringify(fullUser));
+    const activeTok = token || safeStorageGet('nakeic_auth_token') || undefined;
     realtime.disconnect();
-    realtime.connect(fullUser.id, token || localStorage.getItem('nakeic_auth_token') || undefined);
-    fetchInitialData(fullUser.id);
+    if (fullUser.id && activeTok) {
+      realtime.connect(fullUser.id, activeTok);
+      liveService.connect({
+        token: activeTok,
+        userId: fullUser.id,
+        userName: fullUser.displayName,
+        userAvatar: fullUser.avatarUrl
+      });
+      ensureClientE2eeIdentity(fullUser.id, activeTok).catch(() => {});
+      fetchInitialData(fullUser.id);
+    }
   };
 
   const logoutSession = async () => {
@@ -257,51 +329,63 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         headers: { ...getAuthHeaders() }
       });
     } catch (_) {}
-    localStorage.removeItem('nakeic_auth_token');
+    try {
+      await signOut(auth);
+    } catch (_) {}
+    safeStorageRemove('nakeic_auth_token');
+    safeStorageRemove('nakeic_user');
     realtime.disconnect();
+    liveService.disconnect();
+    setIsAuthenticated(false);
+    setCurrentUser(EMPTY_USER);
+    setActiveConversationId(null);
+    setPendingLiveNav(null);
+    setConversations([]);
+    setMessages({});
+    setStatuses([]);
+    setContacts([]);
+    setCalls([]);
+    setChannels([]);
   };
 
   const dismissLiveToast = () => setLiveToastNotification(null);
 
-  // Register or Switch User Real Profile
-  const registerOrSwitchUser = async (userData: { phoneNumber: string; displayName: string; username?: string; bio?: string; avatarUrl?: string }) => {
-    try {
-      const res = await fetch('/api/auth/register', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(userData)
-      });
-      const data = await res.json();
-      if (data.user) {
-        if (data.token) {
-          localStorage.setItem('nakeic_auth_token', data.token);
-        }
-        const fullUser: User = {
-          ...data.user,
-          lastSeen: 'En línea',
-          fingerprint: `SHA256:${Math.random().toString(36).substring(2, 10).toUpperCase()}`
-        };
-        setCurrentUser(fullUser);
-        localStorage.setItem('nakeic_user', JSON.stringify(fullUser));
-        realtime.connect(fullUser.id, data.token);
-        fetchInitialData(fullUser.id);
-      }
-    } catch (e) {
-      console.warn('Register fallback locally:', e);
-      const fallbackUser: User = {
-        id: `user_${Date.now()}`,
-        phoneNumber: userData.phoneNumber,
-        displayName: userData.displayName,
-        username: userData.username || 'usuario_nakeic',
-        bio: userData.bio || 'Conectado con NAKEIC',
-        avatarUrl: userData.avatarUrl || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=300',
-        isOnline: true,
-        lastSeen: 'En línea',
-        fingerprint: 'SHA256:7B9A42C9'
-      };
-      setCurrentUser(fallbackUser);
-      localStorage.setItem('nakeic_user', JSON.stringify(fallbackUser));
+  const openLiveRoom = (roomId?: string, startBroadcast = false) => {
+    setActiveConversationId(null);
+    setActiveTab('chats');
+    setPendingLiveNav({ roomId, startBroadcast, ts: Date.now() });
+  };
+
+  const clearPendingLiveNav = () => setPendingLiveNav(null);
+
+  // Register or Switch User Real Profile (zero simulated local fallback)
+  const registerOrSwitchUser = async (userData: { phoneNumber: string; displayName: string; username?: string; bio?: string; avatarUrl?: string; otpCode?: string }) => {
+    const res = await fetch('/api/auth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(userData)
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.user || !data.token) {
+      throw new Error(data.error || 'No se pudo completar la autenticación verificada en el servidor.');
     }
+    safeStorageSet('nakeic_auth_token', data.token);
+    const fullUser: User = {
+      ...data.user,
+      lastSeen: 'En línea'
+    };
+    setCurrentUser(fullUser);
+    setIsAuthenticated(true);
+    safeStorageSet('nakeic_user', JSON.stringify(fullUser));
+    realtime.connect(fullUser.id, data.token);
+    liveService.connect({
+      token: data.token,
+      userId: fullUser.id,
+      userName: fullUser.displayName,
+      userAvatar: fullUser.avatarUrl
+    });
+    ensureClientE2eeIdentity(fullUser.id, data.token).catch(() => {});
+    fetchInitialData(fullUser.id);
   };
 
   // Initial Data Fetcher from Server
@@ -319,10 +403,13 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           .map(u => ({
             id: u.id,
             name: u.displayName,
+            username: u.username,
             phoneNumber: u.phoneNumber,
             avatarUrl: u.avatarUrl,
             bio: u.bio,
-            isRegistered: true
+            isRegistered: true,
+            isOnline: Boolean(u.isOnline),
+            lastSeen: u.lastSeen
           }));
         setContacts(contactsList);
       }
@@ -485,13 +572,108 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     }
   }, [isOffline, isConnectedToServer]);
 
-  // Connect WebSocket on user mount & register real-time event listeners
+  // Connect WebSocket on authenticated user mount & register real-time event listeners
   useEffect(() => {
-    if (!currentUser.id) return;
+    const token = safeStorageGet('nakeic_auth_token');
+    if (!isAuthenticated || !currentUser.id || !token) return;
 
-    realtime.connect(currentUser.id);
+    // Validate stored session token against live backend before trusting persisted UI state
+    fetch('/api/auth/sessions', {
+      headers: { Authorization: `Bearer ${token}` }
+    })
+      .then(res => {
+        if (res.status === 401) {
+          safeStorageRemove('nakeic_auth_token');
+          safeStorageRemove('nakeic_user');
+          realtime.disconnect();
+          setIsAuthenticated(false);
+          setCurrentUser(EMPTY_USER);
+        }
+      })
+      .catch(() => {});
+
+    realtime.connect(currentUser.id, token);
     realtime.refreshIceServers();
     fetchInitialData(currentUser.id);
+
+    // Connect global NAKEIC Live WebSocket with authenticated identity so live rooms & alerts arrive immediately
+    liveService.connect({
+      token,
+      userId: currentUser.id,
+      userName: currentUser.displayName,
+      userAvatar: currentUser.avatarUrl
+    });
+
+    fetch('/api/live/rooms')
+      .then(r => (r.ok ? r.json() : null))
+      .then(d => {
+        if (Array.isArray(d?.rooms)) {
+          setActiveLiveRooms(d.rooms);
+        }
+      })
+      .catch(() => {});
+
+    const unsubLiveRooms = liveService.on('live:rooms_list', d => {
+      if (Array.isArray(d?.rooms)) {
+        setActiveLiveRooms(d.rooms);
+      }
+    });
+
+    const unsubLiveStats = liveService.on('live:room_stats', d => {
+      if (!d?.roomId) return;
+      setActiveLiveRooms(prev =>
+        prev.map(r =>
+          r.id === d.roomId
+            ? {
+                ...r,
+                viewerCount: d.viewerCount ?? r.viewerCount,
+                likesCount: d.likesCount ?? r.likesCount,
+                hypeLevel: d.hypeLevel ?? r.hypeLevel
+              }
+            : r
+        )
+      );
+    });
+
+    // Support direct deep links (?live=<roomId> or ?connect=<userId>)
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const liveParam = params.get('live');
+      const connectParam = params.get('connect') || params.get('invite');
+      if (liveParam) {
+        setActiveConversationId(null);
+        setActiveTab('chats');
+        setPendingLiveNav({ roomId: liveParam, ts: Date.now() });
+        window.history.replaceState({}, '', window.location.pathname);
+      } else if (connectParam && connectParam !== currentUser.id) {
+        fetch('/api/conversations', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+          body: JSON.stringify({
+            creatorId: currentUser.id,
+            type: 'direct',
+            participantIds: [currentUser.id, connectParam]
+          })
+        })
+          .then(r => (r.ok ? r.json() : null))
+          .then(conv => {
+            if (conv?.id) {
+              setActiveConversationId(conv.id);
+              fetchInitialData(currentUser.id);
+            }
+          })
+          .catch(() => {});
+        window.history.replaceState({}, '', window.location.pathname);
+      }
+    } catch (_) {}
+
+    const unsubAuthErr = realtime.on('auth:error', () => {
+      safeStorageRemove('nakeic_auth_token');
+      safeStorageRemove('nakeic_user');
+      realtime.disconnect();
+      setIsAuthenticated(false);
+      setCurrentUser(EMPTY_USER);
+    });
 
     // 1. Connection status
     const unsubConn = realtime.on('connection:change', data => {
@@ -499,6 +681,46 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       if (data.isConnected && !isOffline) {
         flushOfflineQueue();
       }
+    });
+
+    // 1b. Newly created direct or group conversation real-time sync
+    const unsubConvCreated = realtime.on('chat:conversation_created', data => {
+      const c = data?.conversation;
+      if (!c?.id) return;
+      const mapped: Conversation = {
+        id: c.id,
+        title: c.title,
+        isGroup: c.type === 'group',
+        avatarUrl: c.avatarUrl || 'https://images.unsplash.com/photo-1522071820081-009f0129c71c?w=300',
+        unreadCount: c.unreadCounts?.[currentUser.id] || 0,
+        isPinned: !!c.isPinned,
+        isMuted: !!c.isMuted,
+        isSavedMessages: !!c.isSavedMessages,
+        isBusiness: !!c.isBusiness,
+        isChannel: !!c.isChannel,
+        channelSubscribers: c.channelSubscribers,
+        label: c.label,
+        businessProfile: c.businessProfile,
+        memberIds: c.participantIds || [],
+        lastMessage: c.lastMessageText
+          ? {
+              id: 'last_' + c.id,
+              conversationId: c.id,
+              senderId: '',
+              senderName: '',
+              text: c.lastMessageText,
+              type: 'text',
+              status: 'delivered',
+              timestamp: c.lastMessageTime || Date.now()
+            }
+          : undefined
+      };
+      setConversations(prev => {
+        if (prev.some(existing => existing.id === mapped.id)) {
+          return prev.map(existing => (existing.id === mapped.id ? { ...existing, ...mapped } : existing));
+        }
+        return [mapped, ...prev];
+      });
     });
 
     // 2. Incoming real-time message
@@ -535,6 +757,8 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
             c.id === convId
               ? {
                   ...c,
+                  title: conversation?.title || c.title,
+                  avatarUrl: conversation?.avatarUrl || c.avatarUrl,
                   lastMessage: formattedMsg,
                   unreadCount: activeConversationId === convId ? 0 : (c.unreadCount || 0) + 1
                 }
@@ -546,7 +770,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
             title: conversation.title,
             isGroup: conversation.type === 'group',
             avatarUrl: conversation.avatarUrl || 'https://images.unsplash.com/photo-1522071820081-009f0129c71c?w=300',
-            unreadCount: 1,
+            unreadCount: message.senderId === currentUser.id ? 0 : 1,
             isPinned: false,
             isMuted: false,
             memberIds: conversation.participantIds,
@@ -590,20 +814,46 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           {
             id: newUser.id,
             name: newUser.displayName,
+            username: newUser.username,
             phoneNumber: newUser.phoneNumber,
             avatarUrl: newUser.avatarUrl,
             bio: newUser.bio,
-            isRegistered: true
+            isRegistered: true,
+            isOnline: Boolean(newUser.isOnline ?? true),
+            lastSeen: newUser.lastSeen || Date.now()
           }
         ]);
       }
     });
 
+    // 3b. User profile updated in real time
+    const unsubUserUpdated = realtime.on('user:updated', data => {
+      const updatedUser = data?.user;
+      if (!updatedUser?.id) return;
+      setAvailableUsers(prev => prev.map(u => (u.id === updatedUser.id ? { ...u, ...updatedUser } : u)));
+      setContacts(prev =>
+        prev.map(c =>
+          c.id === updatedUser.id
+            ? {
+                ...c,
+                name: updatedUser.displayName || c.name,
+                username: updatedUser.username || c.username,
+                avatarUrl: updatedUser.avatarUrl || c.avatarUrl,
+                bio: updatedUser.bio ?? c.bio
+              }
+            : c
+        )
+      );
+    });
+
     // 4. Presence update
     const unsubPresence = realtime.on('presence:update', data => {
-      const { userId, isOnline } = data;
+      const { userId, isOnline, lastSeen } = data;
       setAvailableUsers(prev =>
-        prev.map(u => (u.id === userId ? { ...u, isOnline } : u))
+        prev.map(u => (u.id === userId ? { ...u, isOnline, lastSeen: lastSeen ?? u.lastSeen } : u))
+      );
+      setContacts(prev =>
+        prev.map(c => (c.id === userId ? { ...c, isOnline: Boolean(isOnline), lastSeen: lastSeen ?? c.lastSeen } : c))
       );
     });
 
@@ -670,10 +920,12 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     });
 
     const unsubLiveNotification = realtime.on('live:creator_went_live', data => {
-      if (data?.roomId && data?.creatorId !== currentUser.id) {
+      const creatorId = data?.creatorId || data?.hostId;
+      const creatorName = data?.creatorName || data?.hostName || 'Creador NAKEIC';
+      if (data?.roomId && creatorId !== currentUser.id) {
         setLiveToastNotification({
           roomId: data.roomId,
-          creatorName: data.creatorName || 'Creador NAKEIC',
+          creatorName,
           title: data.title || 'Transmisión en vivo',
           category: data.category
         });
@@ -951,9 +1203,14 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     });
 
     return () => {
+      unsubLiveRooms();
+      unsubLiveStats();
+      unsubAuthErr();
       unsubConn();
+      unsubConvCreated();
       unsubMsg();
       unsubUser();
+      unsubUserUpdated();
       unsubPresence();
       unsubStatus();
       unsubStatusViewed();
@@ -978,7 +1235,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       unsubConvUpdated();
       unsubGroupUpdated();
     };
-  }, [currentUser.id]);
+  }, [currentUser.id, currentUser.displayName, currentUser.avatarUrl, isAuthenticated]);
 
   // Real Send Message via WebSockets with Offline Outbox Queue
   const sendMessage = async (
@@ -1543,50 +1800,44 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
   // Real Conversation Creation
   const createConversation = async (contact: Contact): Promise<string> => {
-    try {
-      const res = await fetch('/api/conversations', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
-        body: JSON.stringify({
-          creatorId: currentUser.id,
-          type: 'direct',
-          participantIds: [currentUser.id, contact.id]
-        })
-      });
-      const conv = await res.json();
-      setActiveConversationId(conv.id);
-      fetchInitialData(currentUser.id);
-      return conv.id;
-    } catch (e) {
-      const fallbackId = 'conv_' + contact.id;
-      setActiveConversationId(fallbackId);
-      return fallbackId;
+    const res = await fetch('/api/conversations', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+      body: JSON.stringify({
+        creatorId: currentUser.id,
+        type: 'direct',
+        participantIds: [currentUser.id, contact.id]
+      })
+    });
+    const conv = await res.json().catch(() => ({}));
+    if (!res.ok || !conv.id) {
+      throw new Error(conv.error || 'No se pudo crear la conversación en el servidor.');
     }
+    setActiveConversationId(conv.id);
+    fetchInitialData(currentUser.id);
+    return conv.id;
   };
 
   // Real Group Creation
   const createGroup = async (title: string, memberIds: string[], avatarUrl?: string): Promise<string> => {
-    try {
-      const res = await fetch('/api/conversations', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
-        body: JSON.stringify({
-          creatorId: currentUser.id,
-          type: 'group',
-          title,
-          participantIds: [currentUser.id, ...memberIds],
-          avatarUrl
-        })
-      });
-      const conv = await res.json();
-      setActiveConversationId(conv.id);
-      fetchInitialData(currentUser.id);
-      return conv.id;
-    } catch (e) {
-      const fallbackId = 'grp_' + Date.now();
-      setActiveConversationId(fallbackId);
-      return fallbackId;
+    const res = await fetch('/api/conversations', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+      body: JSON.stringify({
+        creatorId: currentUser.id,
+        type: 'group',
+        title,
+        participantIds: [currentUser.id, ...memberIds],
+        avatarUrl
+      })
+    });
+    const conv = await res.json().catch(() => ({}));
+    if (!res.ok || !conv.id) {
+      throw new Error(conv.error || 'No se pudo crear el grupo en el servidor.');
     }
+    setActiveConversationId(conv.id);
+    fetchInitialData(currentUser.id);
+    return conv.id;
   };
 
   // Real WebRTC Calling implementation
@@ -1972,12 +2223,17 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         setTheme,
         updateThemeColors,
         presetThemes: PRESET_THEMES,
+        isAuthenticated,
         currentUser,
         updateCurrentUser,
         applyAuthenticatedSession,
         logoutSession,
         registerOrSwitchUser,
         availableUsers,
+        activeLiveRooms,
+        pendingLiveNav,
+        openLiveRoom,
+        clearPendingLiveNav,
         liveToastNotification,
         dismissLiveToast,
         activeTab,

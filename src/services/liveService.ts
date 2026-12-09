@@ -309,6 +309,18 @@ export function startLiveAudioCapture(
 
   const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
   const ctx = new AudioCtx();
+  ctx.resume().catch(() => {});
+
+  const unlockCaptureCtx = () => {
+    if (ctx.state === 'suspended') {
+      ctx.resume().catch(() => {});
+    }
+  };
+  if (typeof window !== 'undefined') {
+    window.addEventListener('pointerdown', unlockCaptureCtx, { passive: true });
+    window.addEventListener('keydown', unlockCaptureCtx, { passive: true });
+  }
+
   const audioOnlyStream = new MediaStream(audioTracks);
   const source = ctx.createMediaStreamSource(audioOnlyStream);
   const processor = ctx.createScriptProcessor(4096, 1, 1);
@@ -316,6 +328,10 @@ export function startLiveAudioCapture(
   silentGain.gain.value = 0;
 
   processor.onaudioprocess = (event) => {
+    if (ctx.state === 'suspended') {
+      ctx.resume().catch(() => {});
+      return;
+    }
     if (isMutedRef.current) return;
     const channelData = event.inputBuffer.getChannelData(0);
     let maxAmp = 0;
@@ -334,6 +350,10 @@ export function startLiveAudioCapture(
   silentGain.connect(ctx.destination);
 
   return () => {
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('pointerdown', unlockCaptureCtx);
+      window.removeEventListener('keydown', unlockCaptureCtx);
+    }
     try {
       processor.disconnect();
       source.disconnect();
