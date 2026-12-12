@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { CallRecord } from '../../types';
+import { Avatar } from '../common/Avatar';
 
 export const CallsTab: React.FC = () => {
   const { calls, contacts, theme, startCall, currentUser } = useApp();
@@ -93,10 +94,11 @@ export const CallsTab: React.FC = () => {
               >
                 <div className="flex items-center gap-3 min-w-0">
                   <div className="relative shrink-0">
-                    <img
+                    <Avatar
                       src={c.avatarUrl}
-                      alt={c.name}
-                      className="w-11 h-11 rounded-full object-cover ring-1 ring-white/10"
+                      name={c.name || 'Contacto'}
+                      size="md"
+                      className="ring-1 ring-white/10"
                     />
                     <span
                       className={`absolute bottom-0 right-0 w-3 h-3 rounded-full border-2 border-slate-900 ${
@@ -108,7 +110,7 @@ export const CallsTab: React.FC = () => {
                     <h4 className="text-sm font-bold truncate" style={{ color: isDark ? '#FFFFFF' : '#0F172A' }}>
                       {c.name}
                     </h4>
-                    <p className="text-[11px] text-slate-400 truncate">
+                    <p className="text-xs text-slate-400 truncate">
                       {c.isOnline ? 'En línea ahora' : 'Disponible'}
                     </p>
                   </div>
@@ -117,7 +119,8 @@ export const CallsTab: React.FC = () => {
                   <button
                     onClick={() => startCall(c.name, c.avatarUrl, false, c.id)}
                     title="Llamada de voz WebRTC"
-                    className="w-9 h-9 rounded-full flex items-center justify-center hover:bg-white/10 cursor-pointer"
+                    aria-label={`Llamar a ${c.name}`}
+                    className="min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center hover:bg-white/10 cursor-pointer"
                     style={{ color: theme.primaryColor }}
                   >
                     <Phone className="w-4 h-4" />
@@ -125,7 +128,8 @@ export const CallsTab: React.FC = () => {
                   <button
                     onClick={() => startCall(c.name, c.avatarUrl, true, c.id)}
                     title="Videollamada WebRTC"
-                    className="w-9 h-9 rounded-full flex items-center justify-center hover:bg-white/10 cursor-pointer"
+                    aria-label={`Videollamar a ${c.name}`}
+                    className="min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center hover:bg-white/10 cursor-pointer"
                     style={{ color: theme.primaryColor }}
                   >
                     <Video className="w-4 h-4" />
@@ -141,15 +145,16 @@ export const CallsTab: React.FC = () => {
               className="flex items-center justify-between p-2.5 rounded-2xl hover:bg-white/5 transition-colors"
             >
               <div className="flex items-center gap-3.5 min-w-0">
-                <img
+                <Avatar
                   src={call.contactAvatar}
-                  alt={call.contactName}
-                  className="w-12 h-12 rounded-full object-cover ring-1 ring-white/10"
+                  name={call.contactName || 'Contacto'}
+                  size="md"
+                  className="ring-1 ring-white/10"
                 />
 
                 <div className="min-w-0">
                   <h4
-                    className="text-[16px] font-bold truncate leading-tight"
+                    className="text-[15px] font-bold truncate leading-tight"
                     style={{
                       color: call.direction === 'missed' ? '#F43F5E' : isDark ? '#FFFFFF' : '#0F172A'
                     }}
@@ -157,11 +162,11 @@ export const CallsTab: React.FC = () => {
                     {call.contactName}
                   </h4>
 
-                  <div className="flex items-center gap-1.5 text-[13px] text-slate-400 mt-0.5">
+                  <div className="flex items-center gap-1.5 text-xs text-slate-400 mt-0.5 tabular-nums">
                     {renderDirectionIcon(call.direction)}
                     <span>{formatCallDate(call.timestamp)}</span>
                     {call.durationSeconds > 0 && (
-                      <span className="font-mono text-[12px] opacity-75">
+                      <span className="font-mono text-xs opacity-75">
                         · {Math.floor(call.durationSeconds / 60)}m {call.durationSeconds % 60}s
                       </span>
                     )}
@@ -173,7 +178,8 @@ export const CallsTab: React.FC = () => {
               <button
                 onClick={() => startCall(call.contactName, call.contactAvatar, call.isVideo, call.contactId)}
                 title={call.isVideo ? 'Iniciar videollamada' : 'Iniciar llamada de voz'}
-                className="w-10 h-10 rounded-full flex items-center justify-center hover:bg-white/10 transition-colors cursor-pointer"
+                aria-label={`Devolver llamada a ${call.contactName}`}
+                className="min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center hover:bg-white/10 transition-colors cursor-pointer"
                 style={{ color: theme.primaryColor }}
               >
                 {call.isVideo ? <Video className="w-5 h-5" /> : <Phone className="w-5 h-5" />}

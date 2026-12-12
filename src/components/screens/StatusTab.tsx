@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
-import { Camera, Eye, X, ChevronRight, Send, Trash2, Lock, Users, Globe } from 'lucide-react';
+import { Camera, Eye, X, ChevronRight, Send, Trash2, Lock, Users, Globe, Type } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
+import { Avatar } from '../common/Avatar';
 
 export const StatusTab: React.FC = () => {
   const {
@@ -81,12 +82,11 @@ export const StatusTab: React.FC = () => {
               className="flex items-center gap-3 min-w-0 text-left cursor-pointer"
             >
               <div className="relative">
-                <img
+                <Avatar
                   src={currentUser.avatarUrl}
-                  alt={currentUser.displayName}
-                  className={`w-12 h-12 rounded-full object-cover p-0.5 ${
-                    myStatus ? 'ring-2 ring-cyan-400' : 'opacity-90'
-                  }`}
+                  name={currentUser.displayName || 'Mi cuenta'}
+                  size="lg"
+                  className={`p-0.5 ${myStatus ? 'ring-2 ring-cyan-400' : 'opacity-90'}`}
                 />
                 {!myStatus && (
                   <span
@@ -100,12 +100,12 @@ export const StatusTab: React.FC = () => {
 
               <div className="min-w-0">
                 <p
-                  className="text-[16px] font-bold truncate leading-tight"
+                  className="text-base font-bold truncate leading-tight"
                   style={{ color: isDark ? '#F8FAFC' : '#0F172A' }}
                 >
                   Mi estado
                 </p>
-                <p className="text-[13px] text-slate-400 truncate mt-0.5">
+                <p className="text-xs text-slate-400 truncate mt-0.5">
                   {myStatus
                     ? `${myStatus.views?.length || 0} vistas · Toca para ver`
                     : 'Añadir a mi estado'}
@@ -119,7 +119,8 @@ export const StatusTab: React.FC = () => {
                 <button
                   onClick={() => deleteStatus(myStatus.id)}
                   title="Eliminar mi estado"
-                  className="w-9 h-9 rounded-full bg-rose-500/10 hover:bg-rose-500/20 flex items-center justify-center text-rose-400 cursor-pointer"
+                  aria-label="Eliminar mi estado"
+                  className="min-w-[44px] min-h-[44px] rounded-full bg-rose-500/10 hover:bg-rose-500/20 flex items-center justify-center text-rose-400 cursor-pointer"
                 >
                   <Trash2 className="w-4 h-4" />
                 </button>
@@ -127,14 +128,16 @@ export const StatusTab: React.FC = () => {
               <button
                 onClick={() => setIsCreatingTextStatus(true)}
                 title="Crear estado de texto"
-                className="w-9 h-9 rounded-full bg-white/5 hover:bg-white/10 flex items-center justify-center text-slate-300 cursor-pointer"
+                aria-label="Crear estado de texto"
+                className="min-w-[44px] min-h-[44px] rounded-full bg-white/5 hover:bg-white/10 flex items-center justify-center text-slate-300 cursor-pointer"
               >
-                ✏️
+                <Type className="w-4 h-4" />
               </button>
               <button
                 onClick={() => setIsCameraOpen(true)}
                 title="Capturar foto para estado"
-                className="w-9 h-9 rounded-full bg-white/5 hover:bg-white/10 flex items-center justify-center text-slate-300 cursor-pointer"
+                aria-label="Capturar foto para estado"
+                className="min-w-[44px] min-h-[44px] rounded-full bg-white/5 hover:bg-white/10 flex items-center justify-center text-slate-300 cursor-pointer"
               >
                 <Camera className="w-5 h-5" />
               </button>
@@ -157,22 +160,22 @@ export const StatusTab: React.FC = () => {
               >
                 <div className="relative shrink-0">
                   <div className={`p-0.5 rounded-full ring-2 ${status.isViewed ? 'ring-slate-500' : 'ring-cyan-400'}`}>
-                    <img
+                    <Avatar
                       src={status.userAvatar}
-                      alt={status.userName}
-                      className="w-13 h-13 rounded-full object-cover"
+                      name={status.userName || 'Usuario'}
+                      size="lg"
                     />
                   </div>
                 </div>
 
                 <div className="flex-1 min-w-0">
                   <h3
-                    className="text-[16px] font-bold truncate leading-tight"
+                    className="text-[15px] font-bold truncate leading-tight"
                     style={{ color: isDark ? '#FFFFFF' : '#0F172A' }}
                   >
                     {status.userName}
                   </h3>
-                  <p className="text-[13px] text-slate-400 truncate mt-0.5">
+                  <p className="text-xs text-slate-400 truncate mt-0.5 tabular-nums">
                     {new Date(status.timestamp).toLocaleTimeString([], {
                       hour: '2-digit',
                       minute: '2-digit'
@@ -193,10 +196,10 @@ export const StatusTab: React.FC = () => {
         <div className="pt-2">
           <div className="flex items-center justify-between mb-2">
             <div>
-              <h4 className="text-[12px] font-extrabold text-slate-400 uppercase tracking-wider">
+              <h4 className="text-xs font-bold text-slate-400 uppercase tracking-wider">
                 Canales NAKEIC
               </h4>
-              <p className="text-[11px] text-slate-400">
+              <p className="text-xs text-slate-400">
                 Mantente al día sobre los temas que te interesan
               </p>
             </div>
@@ -210,10 +213,11 @@ export const StatusTab: React.FC = () => {
               >
                 <div className="flex items-start gap-3 min-w-0 flex-1">
                   <div className="relative shrink-0 mt-0.5">
-                    <img
+                    <Avatar
                       src={channel.avatarUrl}
-                      alt={channel.name}
-                      className="w-11 h-11 rounded-full object-cover ring-1 ring-white/10"
+                      name={channel.name || 'Canal'}
+                      size="md"
+                      className="ring-1 ring-white/10"
                     />
                     {channel.isVerified && (
                       <span className="absolute -bottom-1 -right-1 w-4 h-4 rounded-full bg-emerald-500 text-white flex items-center justify-center text-[10px]">
@@ -332,10 +336,11 @@ export const StatusTab: React.FC = () => {
 
           <div className="flex items-center justify-between text-white shrink-0 z-20">
             <div className="flex items-center gap-2">
-              <img
+              <Avatar
                 src={liveViewingStatus.userAvatar}
-                alt={liveViewingStatus.userName}
-                className="w-8 h-8 rounded-full object-cover ring-1 ring-white/30"
+                name={liveViewingStatus.userName || 'Usuario'}
+                size="xs"
+                className="ring-1 ring-white/30"
               />
               <div>
                 <p className="text-xs font-semibold">{liveViewingStatus.userName}</p>

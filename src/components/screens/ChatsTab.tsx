@@ -36,11 +36,16 @@ import { BUSINESS_LABELS } from '../../data/appConfig';
 import { BusinessHubModal } from '../modals/BusinessHubModal';
 import { PulsoModal } from '../modals/PulsoModal';
 import { LiveFeedView } from '../live/LiveFeedView';
+import { Avatar } from '../common/Avatar';
 import { soundEffects } from '../../services/soundEffects';
 
 type ChatFolder = 'all' | 'unread' | 'business' | 'groups' | 'live' | 'channels' | 'saved' | 'vip' | 'archived';
 
-export const ChatsTab: React.FC = () => {
+interface ChatsTabProps {
+  isDesktopSidebar?: boolean;
+}
+
+export const ChatsTab: React.FC<ChatsTabProps> = ({ isDesktopSidebar = false }) => {
   const {
     conversations,
     contacts,
@@ -51,7 +56,9 @@ export const ChatsTab: React.FC = () => {
     theme,
     currentUser,
     setActiveTab,
+    activeConversationId,
     setActiveConversationId,
+    setIsLiveFeedOpen,
     createConversation,
     sendMessage,
     setIsNewChatModalOpen,
@@ -89,23 +96,27 @@ export const ChatsTab: React.FC = () => {
   }, [activeLiveRooms.length]);
 
   useEffect(() => {
-    if (!pendingLiveNav) return;
+    if (!pendingLiveNav || isDesktopSidebar) return;
     setActiveFilter('live');
     setRequestedRoomId(pendingLiveNav.roomId || null);
     setRequestedLiveSetup(Boolean(pendingLiveNav.startBroadcast));
     clearPendingLiveNav();
-  }, [pendingLiveNav, clearPendingLiveNav]);
+  }, [pendingLiveNav, clearPendingLiveNav, isDesktopSidebar]);
 
   useEffect(() => {
     const onOpenLive = (e: Event) => {
       const custom = e as CustomEvent<{ roomId?: string; startBroadcast?: boolean }>;
+      if (isDesktopSidebar) {
+        setIsLiveFeedOpen(true);
+        return;
+      }
       setActiveFilter('live');
       setRequestedRoomId(custom.detail?.roomId || null);
       setRequestedLiveSetup(Boolean(custom.detail?.startBroadcast));
     };
     window.addEventListener('nakeic:open_live_room', onOpenLive);
     return () => window.removeEventListener('nakeic:open_live_room', onOpenLive);
-  }, []);
+  }, [isDesktopSidebar, setIsLiveFeedOpen]);
 
   useEffect(() => {
     const q = searchQuery.trim();
@@ -257,17 +268,17 @@ export const ChatsTab: React.FC = () => {
         </div>
       )}
 
-      {/* Telegram-style Chat Folders + NAKEIC Live (Todos, No leídos, Empresas, Grupos, En Vivo, Canales, Guardados, VIP) */}
+      {/* Chat Folders */}
       <div className={`px-3 ${activeFilter === 'live' ? 'py-2 border-b border-white/10' : 'pb-2'} flex items-center gap-1.5 overflow-x-auto no-scrollbar shrink-0`}>
         {[
           { id: 'all', label: 'Todos' },
           { id: 'unread', label: 'No leídos', count: unreadCount },
-          { id: 'business', label: 'Empresas 💼', count: businessCount },
+          { id: 'business', label: 'Empresas', count: businessCount },
           { id: 'groups', label: 'Grupos' },
           { id: 'live', label: 'En Vivo', count: liveCount, isLiveTab: true },
-          { id: 'channels', label: 'Canales 📢' },
-          { id: 'saved', label: 'Guardados 🔖' },
-          { id: 'vip', label: 'Clientes VIP ⭐' },
+          { id: 'channels', label: 'Canales' },
+          { id: 'saved', label: 'Guardados' },
+          { id: 'vip', label: 'VIP' },
           ...(archivedCount > 0 ? [{ id: 'archived', label: `Archivados (${archivedCount})` }] : [])
         ].map(folder => {
           const isActive = activeFilter === folder.id;
@@ -275,16 +286,23 @@ export const ChatsTab: React.FC = () => {
           return (
             <button
               key={folder.id}
-              onClick={() => setActiveFilter(folder.id as ChatFolder)}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer whitespace-nowrap shrink-0 ${
+              onClick={() => {
+                if (isLiveFolder && isDesktopSidebar) {
+                  setActiveConversationId(null);
+                  setIsLiveFeedOpen(true);
+                  return;
+                }
+                setActiveFilter(folder.id as ChatFolder);
+              }}
+              className={`min-h-[36px] flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                 isActive
                   ? isLiveFolder
-                    ? 'bg-rose-600 text-white shadow-md shadow-rose-600/25'
-                    : 'bg-gradient-to-r from-cyan-500 to-blue-600 text-white shadow-md shadow-cyan-500/20'
+                    ? 'bg-rose-600 text-white'
+                    : 'bg-cyan-500 text-slate-950 font-bold'
                   : isLiveFolder
                   ? liveCount > 0
-                    ? 'bg-rose-600/25 hover:bg-rose-600/35 text-rose-300 border border-rose-500/50 animate-pulse'
-                    : 'bg-rose-500/15 hover:bg-rose-500/25 text-rose-400 border border-rose-500/30'
+                    ? 'bg-rose-600/20 hover:bg-rose-600/30 text-rose-300 border border-rose-500/40'
+                    : 'bg-white/5 hover:bg-rose-500/15 text-rose-400'
                   : 'bg-white/5 hover:bg-white/10 text-slate-400 hover:text-white'
               }`}
             >
@@ -301,12 +319,14 @@ export const ChatsTab: React.FC = () => {
               <span>{folder.label}</span>
               {typeof folder.count === 'number' && folder.count > 0 && (
                 <span
-                  className={`ml-0.5 px-1.5 py-0.2 rounded-full text-[10px] font-black tabular-nums ${
+                  className={`text-[11px] font-bold tabular-nums ${
                     isActive
-                      ? 'bg-white/25 text-white'
+                      ? isLiveFolder
+                        ? 'text-white/90'
+                        : 'text-slate-950/80'
                       : isLiveFolder
-                      ? 'bg-rose-500/25 text-rose-300'
-                      : 'bg-cyan-500/20 text-cyan-400'
+                      ? 'text-rose-300'
+                      : 'text-cyan-400'
                   }`}
                 >
                   {folder.count}
@@ -364,27 +384,32 @@ export const ChatsTab: React.FC = () => {
           </div>
 
           {(activeLiveRooms.length > 0 || statuses.length > 0) && activeFilter === 'all' && (
-            <div className="flex items-center gap-2.5 overflow-x-auto no-scrollbar py-0.5">
+            <div className="flex items-center gap-3 overflow-x-auto no-scrollbar py-0.5">
               {activeLiveRooms.slice(0, 6).map(room => (
                 <button
                   key={room.id}
                   onClick={() => {
-                    setRequestedRoomId(room.id);
-                    setActiveFilter('live');
+                    if (isDesktopSidebar) {
+                      setIsLiveFeedOpen(true);
+                    } else {
+                      setRequestedRoomId(room.id);
+                      setActiveFilter('live');
+                    }
                   }}
                   className="flex flex-col items-center gap-1 shrink-0 w-14 cursor-pointer group"
                 >
                   <div className="relative p-0.5 rounded-full bg-gradient-to-tr from-rose-500 to-amber-400">
-                    <img
+                    <Avatar
                       src={room.hostAvatar}
-                      alt={room.hostName}
-                      className="w-11 h-11 rounded-full object-cover border-2 border-slate-950 group-hover:scale-105 transition-transform"
+                      name={room.hostName || 'En Vivo'}
+                      size="md"
+                      className="border-2 border-slate-950 group-hover:scale-105 transition-transform"
                     />
-                    <span className="absolute -bottom-1 left-1/2 -translate-x-1/2 px-1.5 rounded-md bg-rose-600 text-[8px] font-black text-white uppercase tracking-wider">
+                    <span className="absolute -bottom-1 left-1/2 -translate-x-1/2 px-1.5 rounded-md bg-rose-600 text-[9px] font-bold text-white uppercase tracking-wider">
                       LIVE
                     </span>
                   </div>
-                  <span className="text-[10px] font-semibold text-slate-300 truncate w-full text-center">
+                  <span className="text-[11px] font-medium text-slate-300 truncate w-full text-center">
                     {(room.hostName || 'LIVE').split(' ')[0]}
                   </span>
                 </button>
@@ -403,13 +428,14 @@ export const ChatsTab: React.FC = () => {
                         : 'bg-gradient-to-tr from-cyan-400 to-emerald-400'
                     }`}
                   >
-                    <img
+                    <Avatar
                       src={st.userAvatar}
-                      alt={st.userName}
-                      className="w-11 h-11 rounded-full object-cover border-2 border-slate-950 group-hover:scale-105 transition-transform"
+                      name={st.userName || 'Usuario'}
+                      size="md"
+                      className="border-2 border-slate-950 group-hover:scale-105 transition-transform"
                     />
                   </div>
-                  <span className="text-[10px] font-medium text-slate-400 truncate w-full text-center">
+                  <span className="text-[11px] font-medium text-slate-400 truncate w-full text-center">
                     {(st.userName || 'Usuario').split(' ')[0]}
                   </span>
                 </button>
@@ -419,19 +445,19 @@ export const ChatsTab: React.FC = () => {
         </div>
       )}
 
-      {/* Real People Quick-Connect Strip (Always lets real users discover & connect with 1 tap) */}
+      {/* Real People Quick-Connect Strip */}
       {activeFilter === 'all' && !searchQuery.trim() && contacts.length > 0 && (
         <div className="px-3 pb-2 shrink-0">
           <div className="flex items-center justify-between px-1 mb-1.5">
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-300">
               <Users className="w-3.5 h-3.5 text-cyan-400" />
-              <span className="text-[11px] font-bold text-slate-300">
-                Personas en NAKEIC ({contacts.filter(c => c.isOnline).length} en línea · {contacts.length})
+              <span className="tabular-nums">
+                Personas ({contacts.filter(c => c.isOnline).length} en línea · {contacts.length})
               </span>
             </div>
             <button
               onClick={() => setIsNewChatModalOpen(true)}
-              className="text-[11px] font-bold text-cyan-400 hover:text-cyan-300 cursor-pointer"
+              className="text-xs font-semibold text-cyan-400 hover:text-cyan-300 cursor-pointer py-1"
             >
               Conectar ›
             </button>
@@ -447,9 +473,14 @@ export const ChatsTab: React.FC = () => {
                     key={person.id}
                     onClick={() => {
                       if (liveRoom) {
-                        setRequestedRoomId(liveRoom.id);
-                        setActiveFilter('live');
+                        if (isDesktopSidebar) {
+                          setIsLiveFeedOpen(true);
+                        } else {
+                          setRequestedRoomId(liveRoom.id);
+                          setActiveFilter('live');
+                        }
                       } else {
+                        setIsLiveFeedOpen(false);
                         createConversation(person).catch(() => {});
                       }
                     }}
@@ -457,13 +488,14 @@ export const ChatsTab: React.FC = () => {
                     className="flex flex-col items-center gap-1 shrink-0 w-14 cursor-pointer group"
                   >
                     <div className={`relative p-0.5 rounded-full ${liveRoom ? 'bg-gradient-to-tr from-rose-500 to-amber-400' : ''}`}>
-                      <img
+                      <Avatar
                         src={person.avatarUrl}
-                        alt={person.name}
-                        className="w-11 h-11 rounded-full object-cover border-2 border-slate-900 group-hover:scale-105 transition-transform"
+                        name={person.name || 'Usuario'}
+                        size="md"
+                        className="border-2 border-slate-900 group-hover:scale-105 transition-transform"
                       />
                       {liveRoom ? (
-                        <span className="absolute -bottom-1 left-1/2 -translate-x-1/2 px-1.5 rounded-md bg-rose-600 text-[8px] font-black text-white uppercase tracking-wider">
+                        <span className="absolute -bottom-1 left-1/2 -translate-x-1/2 px-1.5 rounded-md bg-rose-600 text-[9px] font-bold text-white uppercase tracking-wider">
                           LIVE
                         </span>
                       ) : (
@@ -474,7 +506,7 @@ export const ChatsTab: React.FC = () => {
                         />
                       )}
                     </div>
-                    <span className="text-[10px] font-semibold text-slate-300 truncate w-full text-center">
+                    <span className="text-[11px] font-medium text-slate-300 truncate w-full text-center">
                       {(person.name || 'Usuario').split(' ')[0]}
                     </span>
                   </button>
@@ -499,8 +531,8 @@ export const ChatsTab: React.FC = () => {
         </button>
       )}
 
-      {/* NAKEIC Live Vertical Video Hub OR Conversations List */}
-      {activeFilter === 'live' ? (
+      {/* NAKEIC Live Vertical Video Hub (Mobile) OR Conversations List */}
+      {activeFilter === 'live' && !isDesktopSidebar ? (
         <LiveFeedView
           initialRoomId={requestedRoomId || undefined}
           initialStartBroadcast={requestedLiveSetup}
@@ -515,18 +547,21 @@ export const ChatsTab: React.FC = () => {
       <div className="flex-1 overflow-y-auto divide-y divide-white/5 px-2">
         {globalMsgResults.length > 0 && (
           <div className="py-2 px-2 space-y-1">
-            <p className="text-[10px] font-extrabold text-cyan-400 uppercase tracking-wider">
+            <p className="text-[11px] font-bold text-cyan-400 uppercase tracking-wider tabular-nums">
               Mensajes encontrados ({globalMsgResults.length})
             </p>
             {globalMsgResults.map(res => (
               <button
                 key={res.message.id}
-                onClick={() => setActiveConversationId(res.conversationId)}
-                className="w-full p-2 rounded-xl bg-cyan-500/10 hover:bg-cyan-500/15 border border-cyan-500/20 text-left cursor-pointer"
+                onClick={() => {
+                  setIsLiveFeedOpen(false);
+                  setActiveConversationId(res.conversationId);
+                }}
+                className="w-full p-2.5 rounded-xl bg-cyan-500/10 hover:bg-cyan-500/15 border border-cyan-500/20 text-left cursor-pointer"
               >
-                <div className="flex items-center justify-between text-[11px] font-bold text-white">
+                <div className="flex items-center justify-between text-xs font-bold text-white">
                   <span>{res.conversationTitle}</span>
-                  <span className="text-[10px] text-slate-400">{res.message.senderName}</span>
+                  <span className="text-[11px] text-slate-400">{res.message.senderName}</span>
                 </div>
                 <p className="text-xs text-slate-300 truncate">{res.message.text}</p>
               </button>
@@ -535,22 +570,42 @@ export const ChatsTab: React.FC = () => {
         )}
 
         {filteredConversations.length === 0 ? (
-          <div className="py-20 text-center text-slate-400 text-sm font-medium">
-            {activeFilter === 'archived' ? 'No hay chats archivados' : 'No se encontraron conversaciones en esta carpeta'}
+          <div className="py-16 px-4 text-center space-y-3">
+            <p className="text-slate-400 text-sm font-medium">
+              {activeFilter === 'archived'
+                ? 'No hay chats archivados'
+                : 'No hay conversaciones en esta vista'}
+            </p>
+            {activeFilter === 'all' && (
+              <button
+                onClick={() => setIsNewChatModalOpen(true)}
+                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold text-white cursor-pointer"
+                style={{ backgroundColor: theme.primaryColor }}
+              >
+                <MessageSquarePlus className="w-4 h-4" />
+                <span>Iniciar nuevo chat</span>
+              </button>
+            )}
           </div>
         ) : (
           filteredConversations.map((conv: Conversation) => {
             const isUserSender = conv.lastMessage?.senderId === currentUser.id;
             const labelObj = conv.label ? BUSINESS_LABELS[conv.label] : null;
+            const isSelectedDesktop = isDesktopSidebar && activeConversationId === conv.id;
 
             return (
               <div
                 key={conv.id}
-                className="relative group/item flex items-center"
+                className={`relative group/item flex items-center rounded-2xl transition-colors ${
+                  isSelectedDesktop ? 'bg-white/10' : ''
+                }`}
               >
                 <button
-                  onClick={() => setActiveConversationId(conv.id)}
-                  className="flex-1 py-3 px-3 flex items-center gap-3 rounded-2xl transition-colors hover:bg-white/5 text-left cursor-pointer min-w-0"
+                  onClick={() => {
+                    setIsLiveFeedOpen(false);
+                    setActiveConversationId(conv.id);
+                  }}
+                  className="flex-1 min-h-[64px] py-2.5 px-3 flex items-center gap-3 rounded-2xl transition-colors hover:bg-white/5 text-left cursor-pointer min-w-0"
                 >
                   {/* Avatar */}
                   <div className="relative shrink-0">
@@ -560,12 +615,12 @@ export const ChatsTab: React.FC = () => {
                       </div>
                     ) : (
                       <>
-                        <img
+                        <Avatar
                           src={conv.avatarUrl}
-                          alt={conv.title}
-                          className={`w-13 h-13 object-cover shadow-md ${
-                            conv.isChannel ? 'rounded-2xl ring-2 ring-blue-500/30' : 'rounded-full ring-2 ring-white/10'
-                          }`}
+                          name={conv.title || 'Chat'}
+                          size="lg"
+                          rounded={conv.isChannel ? '2xl' : 'full'}
+                          className={conv.isChannel ? 'ring-2 ring-blue-500/30' : 'ring-1 ring-white/10'}
                         />
                         {conv.isVerifiedBusiness && (
                           <span className="absolute -bottom-0.5 -right-0.5 w-4 h-4 rounded-full bg-emerald-500 flex items-center justify-center text-white border-2 border-slate-900 shadow">
@@ -590,96 +645,77 @@ export const ChatsTab: React.FC = () => {
 
                   {/* Conversation Body */}
                   <div className="flex-1 min-w-0">
-                    {/* Name, Badges & Time */}
-                    <div className="flex items-center justify-between gap-1 mb-0.5">
+                    <div className="flex items-center justify-between gap-2 mb-0.5">
                       <div className="flex items-center gap-1.5 min-w-0">
                         <h3
-                          className="text-[15.5px] font-bold truncate tracking-tight"
+                          className="text-[15px] font-bold truncate tracking-tight"
                           style={{ color: isDark ? '#FFFFFF' : '#0F172A' }}
                         >
                           {conv.title}
                         </h3>
                         {conv.isVerifiedBusiness && (
-                          <span title="Empresa Verificada">
-                            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 fill-emerald-500/20" />
-                          </span>
-                        )}
-                        {conv.isChannel && (
-                          <span className="px-1.5 py-0.2 rounded-md bg-blue-500/20 text-blue-400 text-[10px] font-extrabold uppercase shrink-0">
-                            Canal
-                          </span>
-                        )}
-                        {conv.isSavedMessages && (
-                          <span className="px-1.5 py-0.2 rounded-md bg-cyan-500/20 text-cyan-400 text-[10px] font-extrabold shrink-0">
-                            Nube
-                          </span>
+                          <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 fill-emerald-500/20" />
                         )}
                       </div>
-                      <span className="text-[11.5px] text-slate-400 shrink-0 font-medium">
+                      <span className="text-xs text-slate-400 shrink-0 font-medium tabular-nums">
                         {formatTimestamp(conv.lastMessage?.timestamp)}
                       </span>
                     </div>
 
-                    {/* Category or Business Label Pill */}
-                    <div className="flex items-center gap-1.5 mb-1">
-                      {labelObj && (
-                        <span
-                          className="px-2 py-0.5 rounded-full text-[10px] font-bold border shrink-0"
-                          style={{
-                            backgroundColor: labelObj.bgHex,
-                            color: labelObj.color,
-                            borderColor: labelObj.color + '40'
-                          }}
-                        >
-                          {labelObj.name}
-                        </span>
-                      )}
-                      {conv.businessCategory && (
-                        <span className="text-[11px] text-slate-400 truncate">
-                          {conv.businessCategory}
-                        </span>
-                      )}
-                      {conv.isChannel && conv.channelSubscribers && (
-                        <span className="text-[11px] text-blue-400 font-medium truncate">
-                          {conv.channelSubscribers} suscriptores
-                        </span>
-                      )}
-                    </div>
+                    {/* Clean Unboxed Metadata Row */}
+                    {(labelObj || conv.businessCategory || conv.isChannel || conv.isSavedMessages) && (
+                      <div className="flex items-center gap-1.5 mb-0.5 text-xs text-slate-400 truncate">
+                        {conv.isChannel && <span className="text-blue-400 font-semibold">Canal</span>}
+                        {conv.isSavedMessages && <span className="text-cyan-400 font-semibold">Nube personal</span>}
+                        {labelObj && (
+                          <span className="font-semibold" style={{ color: labelObj.color }}>
+                            {labelObj.name}
+                          </span>
+                        )}
+                        {conv.businessCategory && (
+                          <>
+                            {(labelObj || conv.isChannel) && <span aria-hidden="true">·</span>}
+                            <span className="truncate">{conv.businessCategory}</span>
+                          </>
+                        )}
+                        {conv.isChannel && conv.channelSubscribers && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="tabular-nums">{conv.channelSubscribers} suscriptores</span>
+                          </>
+                        )}
+                      </div>
+                    )}
 
                     {/* Message preview and badge */}
                     <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-1.5 min-w-0 text-[13.5px] text-slate-300 truncate">
+                      <div className="flex items-center gap-1.5 min-w-0 text-[13px] text-slate-300 truncate">
                         {isUserSender && renderStatusTicks(conv.lastMessage?.status)}
                         {conv.isTyping ? (
-                          <span className="font-semibold text-emerald-400 animate-pulse">
+                          <span className="font-semibold text-emerald-400">
                             escribiendo...
                           </span>
                         ) : (
                           <span className="truncate leading-tight text-slate-400">
                             {conv.lastMessage?.productCard
-                              ? `🛍️ Catálogo: ${conv.lastMessage.productCard.title}`
+                              ? `Catálogo: ${conv.lastMessage.productCard.title}`
                               : conv.lastMessage?.type === 'voice'
-                              ? '🎤 Mensaje de voz'
+                              ? 'Mensaje de voz'
                               : conv.lastMessage?.type === 'image'
-                              ? '📷 Foto'
+                              ? 'Foto'
                               : conv.lastMessage?.type === 'file'
-                              ? '📎 ' + (conv.lastMessage.fileName || 'Archivo')
+                              ? conv.lastMessage.fileName || 'Archivo'
                               : conv.lastMessage?.text || 'Nueva conversación'}
                           </span>
                         )}
                       </div>
 
-                      {/* Unread badge, muted, pinned icons */}
                       <div className="flex items-center gap-1.5 shrink-0">
-                        {conv.isMuted && (
-                          <VolumeX className="w-3.5 h-3.5 text-slate-400" />
-                        )}
-                        {conv.isPinned && (
-                          <Pin className="w-3.5 h-3.5 text-cyan-400 rotate-45" />
-                        )}
+                        {conv.isMuted && <VolumeX className="w-3.5 h-3.5 text-slate-400" />}
+                        {conv.isPinned && <Pin className="w-3.5 h-3.5 text-cyan-400 rotate-45" />}
                         {(conv.unreadCount || 0) > 0 && (
                           <span
-                            className="min-w-5 h-5 px-1.5 rounded-full text-[11px] font-black text-white flex items-center justify-center shadow-md"
+                            className="min-w-5 h-5 px-1.5 rounded-full text-[11px] font-bold text-white flex items-center justify-center tabular-nums"
                             style={{ backgroundColor: theme.primaryColor }}
                           >
                             {conv.unreadCount}
@@ -690,14 +726,15 @@ export const ChatsTab: React.FC = () => {
                   </div>
                 </button>
 
-                {/* Quick 3-dots Conversation Context Menu Button */}
+                {/* Touch-Friendly 44px Context Menu Trigger */}
                 <button
                   onClick={e => {
                     e.stopPropagation();
                     setSelectedConvMenu(selectedConvMenu?.id === conv.id ? null : conv);
                   }}
                   title="Opciones de chat"
-                  className="p-2 rounded-xl text-slate-400 hover:text-white hover:bg-white/10 opacity-70 group-hover/item:opacity-100 transition-opacity cursor-pointer mr-1"
+                  aria-label="Opciones de chat"
+                  className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl text-slate-400 hover:text-white hover:bg-white/10 opacity-75 group-hover/item:opacity-100 transition-opacity cursor-pointer"
                 >
                   <MoreVertical className="w-4 h-4" />
                 </button>

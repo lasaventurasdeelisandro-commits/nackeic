@@ -86,6 +86,8 @@ interface AppContextType {
   setActiveTab: (tab: 'chats' | 'status' | 'calls' | 'settings') => void;
   activeConversationId: string | null;
   setActiveConversationId: (id: string | null) => void;
+  isLiveFeedOpen: boolean;
+  setIsLiveFeedOpen: (open: boolean) => void;
   viewingStatus: EphemeralStatus | null;
   setViewingStatus: (status: EphemeralStatus | null) => void;
   isCameraOpen: boolean;
@@ -217,6 +219,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const [availableUsers, setAvailableUsers] = useState<User[]>([]);
   const [activeTab, setActiveTab] = useState<'chats' | 'status' | 'calls' | 'settings'>('chats');
   const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
+  const [isLiveFeedOpen, setIsLiveFeedOpen] = useState<boolean>(false);
   const [viewingStatus, setViewingStatus] = useState<EphemeralStatus | null>(null);
   const [isCameraOpen, setIsCameraOpen] = useState<boolean>(false);
   const [isNewChatModalOpen, setIsNewChatModalOpen] = useState<boolean>(false);
@@ -353,6 +356,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const openLiveRoom = (roomId?: string, startBroadcast = false) => {
     setActiveConversationId(null);
     setActiveTab('chats');
+    setIsLiveFeedOpen(true);
     setPendingLiveNav({ roomId, startBroadcast, ts: Date.now() });
   };
 
@@ -423,7 +427,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
             id: c.id,
             title: c.title,
             isGroup: c.type === 'group',
-            avatarUrl: c.avatarUrl || 'https://images.unsplash.com/photo-1522071820081-009f0129c71c?w=300',
+            avatarUrl: c.avatarUrl || '/nakeic_logo.jpg',
             unreadCount: c.unreadCounts?.[userId] || 0,
             isPinned: !!c.isPinned,
             isMuted: !!c.isMuted,
@@ -691,7 +695,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         id: c.id,
         title: c.title,
         isGroup: c.type === 'group',
-        avatarUrl: c.avatarUrl || 'https://images.unsplash.com/photo-1522071820081-009f0129c71c?w=300',
+        avatarUrl: c.avatarUrl || '/nakeic_logo.jpg',
         unreadCount: c.unreadCounts?.[currentUser.id] || 0,
         isPinned: !!c.isPinned,
         isMuted: !!c.isMuted,
@@ -769,7 +773,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
             id: conversation.id,
             title: conversation.title,
             isGroup: conversation.type === 'group',
-            avatarUrl: conversation.avatarUrl || 'https://images.unsplash.com/photo-1522071820081-009f0129c71c?w=300',
+            avatarUrl: conversation.avatarUrl || '/nakeic_logo.jpg',
             unreadCount: message.senderId === currentUser.id ? 0 : 1,
             isPinned: false,
             isMuted: false,
@@ -2240,6 +2244,8 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         setActiveTab,
         activeConversationId,
         setActiveConversationId,
+        isLiveFeedOpen,
+        setIsLiveFeedOpen,
         viewingStatus,
         setViewingStatus,
         isCameraOpen,

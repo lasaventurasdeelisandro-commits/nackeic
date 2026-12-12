@@ -51,9 +51,22 @@ export const DownloadApkModal: React.FC<DownloadApkModalProps> = ({
     setTimeout(() => setCopiedApkUrl(false), 2500);
   };
 
-  const shareText = `¡Únete a NAKEIC! Mensajería y llamadas seguras. Ábrelo o instálalo aquí: ${publicAppUrl}`;
+  const shareText = `¡Únete a NAKEIC! Mensajería y llamadas seguras. Ábrelo o instálalo en Chrome o Safari aquí: ${publicAppUrl}`;
   const whatsappShareUrl = `https://api.whatsapp.com/send?text=${encodeURIComponent(shareText)}`;
-  const telegramShareUrl = `https://t.me/share/url?url=${encodeURIComponent(publicAppUrl)}&text=${encodeURIComponent('Instala NAKEIC en tu teléfono Android')}`;
+  const telegramShareUrl = `https://t.me/share/url?url=${encodeURIComponent(publicAppUrl)}&text=${encodeURIComponent('Instala NAKEIC en tu teléfono Android o iPhone')}`;
+  const canNativeShare = typeof navigator !== 'undefined' && typeof navigator.share === 'function';
+
+  const handleNativeShare = async () => {
+    try {
+      await navigator.share({
+        title: 'NAKEIC - Conecta Sin Límites',
+        text: 'Únete a NAKEIC en tu teléfono (compatible con Gmail, llamadas y en vivo)',
+        url: publicAppUrl
+      });
+    } catch {
+      handleCopyUrl();
+    }
+  };
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/85 backdrop-blur-md animate-in fade-in duration-200">
@@ -162,12 +175,23 @@ export const DownloadApkModal: React.FC<DownloadApkModalProps> = ({
 
               {/* Quick Share buttons */}
               <div className="w-full grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {canNativeShare && (
+                  <button
+                    type="button"
+                    onClick={handleNativeShare}
+                    className="sm:col-span-2 min-h-[44px] py-2.5 px-3 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold flex items-center justify-center gap-2 text-xs transition-colors cursor-pointer"
+                  >
+                    <Share2 className="w-4 h-4" />
+                    <span>Compartir enlace directo desde este teléfono</span>
+                  </button>
+                )}
+
                 {/* Send via WhatsApp */}
                 <a
                   href={whatsappShareUrl}
                   target="_blank"
                   rel="noreferrer"
-                  className="py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold flex items-center justify-center gap-2 text-xs transition-colors cursor-pointer shadow-md shadow-emerald-600/20"
+                  className="min-h-[44px] py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold flex items-center justify-center gap-2 text-xs transition-colors cursor-pointer shadow-md shadow-emerald-600/20"
                 >
                   <MessageCircle className="w-4 h-4" />
                   <span>Compartir por WhatsApp</span>
@@ -178,7 +202,7 @@ export const DownloadApkModal: React.FC<DownloadApkModalProps> = ({
                   href={telegramShareUrl}
                   target="_blank"
                   rel="noreferrer"
-                  className="py-2.5 px-3 rounded-xl bg-sky-600 hover:bg-sky-500 text-white font-semibold flex items-center justify-center gap-2 text-xs transition-colors cursor-pointer shadow-md shadow-sky-600/20"
+                  className="min-h-[44px] py-2.5 px-3 rounded-xl bg-sky-600 hover:bg-sky-500 text-white font-semibold flex items-center justify-center gap-2 text-xs transition-colors cursor-pointer shadow-md shadow-sky-600/20"
                 >
                   <Share2 className="w-4 h-4" />
                   <span>Compartir por Telegram</span>
@@ -280,16 +304,16 @@ export const DownloadApkModal: React.FC<DownloadApkModalProps> = ({
             <div className="space-y-3.5">
               <div className="p-4 rounded-2xl bg-slate-800/90 border border-slate-700 space-y-3">
                 <div className="flex items-center gap-2.5 text-white font-bold text-sm">
-                  <div className="w-8 h-8 rounded-xl bg-emerald-500/20 text-emerald-400 flex items-center justify-center border border-emerald-500/30">
-                    <Download className="w-4 h-4" />
+                  <div className="w-8 h-8 rounded-xl bg-amber-500/20 text-amber-400 flex items-center justify-center border border-amber-500/30">
+                    <AlertTriangle className="w-4 h-4" />
                   </div>
                   <div>
-                    <span className="block text-white">Instalador Directo NAKEIC (.APK)</span>
-                    <span className="text-[11px] text-emerald-400 font-semibold">Compilado con DEX y firmado con firma oficial Android</span>
+                    <span className="block text-white">Instalador WebView (.APK)</span>
+                    <span className="text-[11px] text-amber-400 font-semibold">No compatible con inicio de sesión de Gmail</span>
                   </div>
                 </div>
                 <p className="text-xs text-slate-300 leading-relaxed">
-                  Este archivo APK ya está 100% empaquetado con bytecode Dalvik DEX, recursos binarios AXML y el icono oficial de NAKEIC para instalarse directamente en cualquier teléfono Android sin errores de análisis.
+                  Google bloquea las cuentas de Gmail dentro del visor interno de archivos .APK externos. Si quieres entrar con Google/Gmail y recibir actualizaciones automáticas sin reinstalar, usa la pestaña <strong>Instalar WebAPK (Fácil)</strong> desde Google Chrome.
                 </p>
 
                 <div className="pt-1 flex flex-col sm:flex-row gap-2">

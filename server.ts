@@ -899,7 +899,7 @@ function handleBotCommand(conversationId: string, text: string, senderId: string
       displayName: 'NAKEIC Bot 🤖',
       username: 'nakeicbot',
       bio: 'Asistente oficial inteligente de NAKEIC',
-      avatarUrl: 'https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?w=200&auto=format&fit=crop&q=80',
+      avatarUrl: '/nakeic_logo.jpg',
       isOnline: true,
       lastSeen: Date.now(),
       createdAt: Date.now()
@@ -5187,7 +5187,7 @@ app.post('/api/communities', requireAuth, (req: AuthenticatedRequest, res) => {
     id,
     type: 'group',
     title,
-    avatarUrl: avatarUrl || 'https://images.unsplash.com/photo-1522071820081-009f0129c71c?w=200&auto=format&fit=crop&q=80',
+    avatarUrl: avatarUrl || '/nakeic_logo.jpg',
     participantIds: [effectiveCreatorId],
     unreadCounts: {},
     isPinned: false,
@@ -5293,7 +5293,7 @@ app.get('/api/miniapps', (req, res) => {
       id: 'app_crypto_vault',
       name: 'Bóveda E2EE & Verificador Cripto',
       description: 'Audita y verifica claves públicas P-256, ratchets e integridad de mensajes.',
-      iconUrl: 'https://images.unsplash.com/photo-1639762681485-074b7f938ba0?w=120&auto=format&fit=crop&q=80',
+      iconUrl: '/pwa-192x192.png',
       category: 'Seguridad',
       author: 'NAKEIC Core Team',
       version: '1.4.0'
@@ -5302,7 +5302,7 @@ app.get('/api/miniapps', (req, res) => {
       id: 'app_task_manager',
       name: 'Gestor Colaborativo de Tareas',
       description: 'Tableros Kanban y seguimiento de metas compartidas en grupos y canales.',
-      iconUrl: 'https://images.unsplash.com/photo-1484480974693-6ca0a78fb36b?w=120&auto=format&fit=crop&q=80',
+      iconUrl: '/pwa-192x192.png',
       category: 'Productividad',
       author: 'NAKEIC Labs',
       version: '2.1.0'
@@ -5311,7 +5311,7 @@ app.get('/api/miniapps', (req, res) => {
       id: 'app_store_catalog',
       name: 'Catálogo Digital Interactivo',
       description: 'Explora y ordena productos directamente en conversaciones comerciales.',
-      iconUrl: 'https://images.unsplash.com/photo-1472851294608-062f824d29cc?w=120&auto=format&fit=crop&q=80',
+      iconUrl: '/pwa-192x192.png',
       category: 'Comercio',
       author: 'NAKEIC Business',
       version: '3.0.0'
@@ -5368,7 +5368,7 @@ app.get('/api/business/catalog', (req, res) => {
       title: 'NAKEIC Titan Security Phone',
       price: '$799 USD',
       description: 'Hardware cifrado con microcontrolador independiente y arquitectura anti-vulnerabilidades.',
-      imageUrl: 'https://images.unsplash.com/photo-1511707171634-5f897ff02aa9?w=400&auto=format&fit=crop&q=80',
+      imageUrl: '/nakeic_logo.jpg',
       category: 'Dispositivos'
     },
     {
@@ -5376,7 +5376,7 @@ app.get('/api/business/catalog', (req, res) => {
       title: 'NAKEIC Hardware Key FIDO2',
       price: '$49 USD',
       description: 'Llave criptográfica USB-C / NFC para autenticación biométrica y E2EE.',
-      imageUrl: 'https://images.unsplash.com/photo-1563770660941-20978e870e26?w=400&auto=format&fit=crop&q=80',
+      imageUrl: '/nakeic_logo.jpg',
       category: 'Seguridad'
     }
   ];
@@ -5397,7 +5397,7 @@ app.post('/api/business/catalog', requireAuth, (req: AuthenticatedRequest, res) 
     title,
     price,
     description: description || '',
-    imageUrl: imageUrl || 'https://images.unsplash.com/photo-1523275335684-37898b6baf30?w=400&auto=format&fit=crop&q=80',
+    imageUrl: imageUrl || '/nakeic_logo.jpg',
     category: category || 'General'
   };
   db.businessCatalogs[uid].push(prod);
@@ -5544,7 +5544,7 @@ app.post('/api/conversations', requireAuth, (req: AuthenticatedRequest, res) => 
     id: convId,
     type: type || 'direct',
     title: resolvedTitle || 'Conversación NAKEIC',
-    avatarUrl: resolvedAvatar || (type === 'group' ? 'https://images.unsplash.com/photo-1522071820081-009f0129c71c?w=300&auto=format&fit=crop&q=80' : undefined),
+    avatarUrl: resolvedAvatar || (type === 'group' ? '/nakeic_logo.jpg' : undefined),
     participantIds: allParticipants,
     unreadCounts: {},
     lastMessageText: type === 'group' ? 'Grupo creado' : 'Chat iniciado',
@@ -5737,7 +5737,7 @@ app.post('/api/upload', requireAuth, (req: AuthenticatedRequest, res) => {
 
   const hostedUrl = fileData && typeof fileData === 'string' && fileData.startsWith('data:')
     ? fileData
-    : `https://images.unsplash.com/photo-1511707171634-5f897ff02aa9?w=800&auto=format&fit=crop&q=80`;
+    : '/nakeic_logo.jpg';
 
   res.json({
     success: true,

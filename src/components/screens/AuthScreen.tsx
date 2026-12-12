@@ -10,9 +10,10 @@ import {
   ArrowLeft,
   Smartphone,
   Mail,
-  Globe
+  Copy,
+  Check
 } from 'lucide-react';
-import { signInWithPopup, signInWithRedirect, getRedirectResult, User as FirebaseUser } from 'firebase/auth';
+import { signInWithPopup, signInWithRedirect, getRedirectResult, onAuthStateChanged, User as FirebaseUser } from 'firebase/auth';
 import { auth, googleProvider, syncUserProfileToFirestore } from '../../firebase';
 import { useApp } from '../../context/AppContext';
 import { NakeicLogo } from '../common/NakeicLogo';
@@ -49,6 +50,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onComplete }) => {
   const [isLoading, setIsLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
+  const [copiedAppLink, setCopiedAppLink] = useState(false);
   const [resendCooldown, setResendCooldown] = useState<number>(0);
   const [providerStatus, setProviderStatus] = useState<OtpProviderStatus>({
     loaded: false,
@@ -179,18 +181,27 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onComplete }) => {
 
   useEffect(() => {
     let active = true;
+    let completing = false;
+
+    const completeIfReady = async (fbUser: FirebaseUser | null) => {
+      if (!active || completing || !fbUser || !fbUser.emailVerified) return;
+      completing = true;
+      setIsLoading(true);
+      setInfoMsg('Completando acceso con Google...');
+      try {
+        await exchangeFirebaseUserForNakeicSession(fbUser);
+      } catch (err: any) {
+        if (active) setErrorMsg(formatFirebaseGoogleError(err));
+      } finally {
+        if (active) setIsLoading(false);
+        completing = false;
+      }
+    };
+
     getRedirectResult(auth)
       .then(async result => {
         if (!active || !result?.user) return;
-        setIsLoading(true);
-        setInfoMsg('Completando acceso con Google...');
-        try {
-          await exchangeFirebaseUserForNakeicSession(result.user);
-        } catch (err: any) {
-          if (active) setErrorMsg(formatFirebaseGoogleError(err));
-        } finally {
-          if (active) setIsLoading(false);
-        }
+        await completeIfReady(result.user);
       })
       .catch(err => {
         if (!active) return;
@@ -198,8 +209,44 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onComplete }) => {
           setErrorMsg(formatFirebaseGoogleError(err));
         }
       });
+
+    const unsubAuth = onAuthStateChanged(auth, fbUser => {
+      if (fbUser && fbUser.emailVerified && !completing) {
+        const hasPendingRedirect = (() => {
+          try {
+            return sessionStorage.getItem('nakeic_google_pending') === '1';
+          } catch {
+            return false;
+          }
+        })();
+        if (hasPendingRedirect) {
+          try { sessionStorage.removeItem('nakeic_google_pending'); } catch {}
+          completeIfReady(fbUser);
+        }
+      }
+    });
+
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible' && auth.currentUser?.emailVerified) {
+        const hasPending = (() => {
+          try {
+            return sessionStorage.getItem('nakeic_google_pending') === '1';
+          } catch {
+            return false;
+          }
+        })();
+        if (hasPending) {
+          try { sessionStorage.removeItem('nakeic_google_pending'); } catch {}
+          completeIfReady(auth.currentUser);
+        }
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+
     return () => {
       active = false;
+      unsubAuth();
+      document.removeEventListener('visibilitychange', onVisibility);
     };
   }, []);
 
@@ -209,14 +256,16 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onComplete }) => {
 
     if (isEmbeddedWebView()) {
       setErrorMsg(
-        'Google bloquea el inicio de sesión dentro del visor interno de apps/APK. Abre este enlace en Google Chrome o Safari para entrar con tu cuenta de Google.'
+        'Google bloquea el inicio de sesión dentro del visor interno de apps/APK. Copia este enlace y ábrelo en Google Chrome o Safari para entrar con Gmail.'
       );
       return;
     }
 
+    try { sessionStorage.setItem('nakeic_google_pending', '1'); } catch {}
     setIsLoading(true);
     try {
       const credential = await signInWithPopup(auth, googleProvider);
+      try { sessionStorage.removeItem('nakeic_google_pending'); } catch {}
       await exchangeFirebaseUserForNakeicSession(credential.user);
     } catch (e: any) {
       // Recover if Firebase actually finished authenticating auth.currentUser before popup connection closed
@@ -250,12 +299,14 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onComplete }) => {
           await signInWithRedirect(auth, googleProvider);
           return;
         } catch (redirErr: any) {
+          try { sessionStorage.removeItem('nakeic_google_pending'); } catch {}
           setInfoMsg(null);
           setErrorMsg(formatFirebaseGoogleError(redirErr));
           return;
         }
       }
 
+      try { sessionStorage.removeItem('nakeic_google_pending'); } catch {}
       setErrorMsg(formatFirebaseGoogleError(e));
     } finally {
       setIsLoading(false);
@@ -451,16 +502,35 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onComplete }) => {
     }
   };
 
+  const handleCopyBrowserUrl = () => {
+    if (typeof window === 'undefined') return;
+    navigator.clipboard?.writeText?.(window.location.origin).catch(() => {});
+    setCopiedAppLink(true);
+    setTimeout(() => setCopiedAppLink(false), 2500);
+  };
+
   const renderFeedback = () => (
     <>
       {errorMsg && (
-        <div className="p-2.5 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-300 text-xs flex items-start gap-2">
-          <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-          <span>{errorMsg}</span>
+        <div className="w-full p-3 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-200 text-xs space-y-2 text-left">
+          <div className="flex items-start gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-400" />
+            <span className="leading-relaxed">{errorMsg}</span>
+          </div>
+          {isEmbeddedWebView() && (
+            <button
+              type="button"
+              onClick={handleCopyBrowserUrl}
+              className="w-full min-h-[40px] px-3 py-2 rounded-lg bg-white text-slate-950 font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer"
+            >
+              {copiedAppLink ? <Check className="w-4 h-4 text-emerald-600" /> : <Copy className="w-4 h-4" />}
+              <span>{copiedAppLink ? 'Enlace copiado: pégalo en Chrome o Safari' : 'Copiar enlace para abrir en Chrome'}</span>
+            </button>
+          )}
         </div>
       )}
       {infoMsg && (
-        <div className="p-2.5 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-xs flex items-start gap-2">
+        <div className="w-full p-2.5 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-xs flex items-start gap-2 text-left">
           <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
           <span>{infoMsg}</span>
         </div>
@@ -505,20 +575,23 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onComplete }) => {
           <div className="my-auto flex flex-col items-center gap-4">
             <NakeicLogo size="xl" variant="full" />
 
-            <div className="space-y-1 mt-2">
-              <h1 className="text-base font-black tracking-widest uppercase leading-none text-slate-200">NAKEIC</h1>
-              <p className="text-[11px] font-bold text-cyan-400 tracking-widest uppercase">
-                CONECTA SIN LÍMITES
+            <div className="space-y-1.5 mt-2">
+              <h1 className="text-xl font-extrabold tracking-tight text-white" style={{ textWrap: 'balance' }}>
+                NAKEIC
+              </h1>
+              <p className="text-xs font-semibold text-cyan-400 tracking-wide">
+                Conecta sin límites
               </p>
             </div>
 
             <p className="text-sm text-slate-300 max-w-xs leading-relaxed font-normal">
-              Mensajería cifrada E2EE, llamadas WebRTC y transmisiones NAKEIC LIVE abiertas para todo el mundo.
+              Mensajería cifrada E2EE, llamadas WebRTC y transmisiones en vivo abiertas para todo el mundo.
             </p>
 
-            <div className="flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-white/5 border border-white/10 text-xs text-emerald-400 font-semibold">
-              <Globe className="w-4 h-4" />
-              <span>Acceso global verificado con Google y Cloud</span>
+            <div className="flex items-center gap-2 text-xs text-slate-400 font-medium">
+              <span>Acceso global con Google</span>
+              <span aria-hidden="true">·</span>
+              <span>Sincronización Cloud</span>
             </div>
 
             {renderFeedback()}
@@ -531,7 +604,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onComplete }) => {
                 setErrorMsg(null);
                 setStep('phone');
               }}
-              className="w-full py-3.5 rounded-2xl font-bold text-xs text-white border border-white/15 bg-white/5 hover:bg-white/10 transition-transform active:scale-95 cursor-pointer flex items-center justify-center gap-2"
+              className="w-full min-h-[48px] py-3.5 rounded-2xl font-bold text-xs text-white border border-white/15 bg-white/5 hover:bg-white/10 transition-transform active:scale-[0.98] cursor-pointer flex items-center justify-center gap-2"
             >
               <span>Entrar con Teléfono / Contraseña</span>
               <ArrowRight className="w-4 h-4" />
