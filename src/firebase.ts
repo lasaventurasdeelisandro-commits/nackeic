@@ -7,11 +7,11 @@ import {
   getDocFromServer,
   setDoc,
   updateDoc,
+  deleteDoc,
   serverTimestamp,
   collection,
   query,
   where,
-  or,
   orderBy,
   limit,
   getDocs,
@@ -119,7 +119,40 @@ const timestampToMs = (val: unknown): number => {
   return Date.now();
 };
 
-export async function syncUserProfileToFirestore(profile: {
+const ALLOWED_PUBLIC_USER_KEYS = new Set([
+  'uid',
+  'displayName',
+  'username',
+  'bio',
+  'avatarUrl',
+  'isOnline',
+  'e2eePublicKey',
+  'e2eeFingerprint',
+  'updatedAt'
+]);
+
+let inFlightProfileSync: Promise<void> = Promise.resolve();
+
+export function syncUserProfileToFirestore(profile: {
+  uid: string;
+  displayName: string;
+  username: string;
+  bio?: string;
+  avatarUrl?: string;
+  email: string;
+  phoneNumber?: string;
+  e2eePublicKey?: string;
+  e2eeFingerprint?: string;
+}): Promise<void> {
+  const nextSync = inFlightProfileSync.then(
+    () => runSyncUserProfileToFirestore(profile),
+    () => runSyncUserProfileToFirestore(profile)
+  );
+  inFlightProfileSync = nextSync.catch(() => {});
+  return nextSync;
+}
+
+async function runSyncUserProfileToFirestore(profile: {
   uid: string;
   displayName: string;
   username: string;
@@ -151,18 +184,44 @@ export async function syncUserProfileToFirestore(profile: {
   const publicPath = `publicUsers/${sanitizedUid}`;
   const publicRef = doc(db, 'publicUsers', sanitizedUid);
   try {
-    const publicData: Record<string, unknown> = {
+    const publicCreateData: Record<string, unknown> = {
       uid: sanitizedUid,
       displayName: sanitizedDisplayName,
       username: sanitizedUsername,
       isOnline: true,
       updatedAt: serverTimestamp()
     };
-    if (sanitizedBio) publicData.bio = sanitizedBio;
-    if (sanitizedAvatar) publicData.avatarUrl = sanitizedAvatar;
-    if (sanitizedE2eePub) publicData.e2eePublicKey = sanitizedE2eePub;
-    if (sanitizedE2eeFp) publicData.e2eeFingerprint = sanitizedE2eeFp;
-    await setDoc(publicRef, publicData);
+    if (sanitizedBio) publicCreateData.bio = sanitizedBio;
+    if (sanitizedAvatar) publicCreateData.avatarUrl = sanitizedAvatar;
+    if (sanitizedE2eePub) publicCreateData.e2eePublicKey = sanitizedE2eePub;
+    if (sanitizedE2eeFp) publicCreateData.e2eeFingerprint = sanitizedE2eeFp;
+
+    const existingPublicSnap = await getDoc(publicRef);
+    if (!existingPublicSnap.exists()) {
+      await setDoc(publicRef, publicCreateData);
+    } else {
+      const existingData = existingPublicSnap.data() as Record<string, unknown>;
+      const hasLegacyOrCorruptShape =
+        existingData.uid !== sanitizedUid ||
+        Object.keys(existingData).some(k => !ALLOWED_PUBLIC_USER_KEYS.has(k));
+
+      if (hasLegacyOrCorruptShape) {
+        await deleteDoc(publicRef);
+        await setDoc(publicRef, publicCreateData);
+      } else {
+        const publicUpdates: Record<string, unknown> = {
+          displayName: sanitizedDisplayName,
+          username: sanitizedUsername,
+          isOnline: true,
+          updatedAt: serverTimestamp()
+        };
+        if (sanitizedBio || 'bio' in existingData) publicUpdates.bio = sanitizedBio;
+        if (sanitizedAvatar || 'avatarUrl' in existingData) publicUpdates.avatarUrl = sanitizedAvatar;
+        if (sanitizedE2eePub) publicUpdates.e2eePublicKey = sanitizedE2eePub;
+        if (sanitizedE2eeFp) publicUpdates.e2eeFingerprint = sanitizedE2eeFp;
+        await updateDoc(publicRef, publicUpdates);
+      }
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, publicPath);
   }
@@ -240,7 +299,7 @@ export async function fetchPublicUsersDirectory(): Promise<PublicUserDirectoryEn
 
   const path = 'publicUsers';
   try {
-    const q = query(collection(db, 'publicUsers'), limit(50));
+    const q = query(collection(db, 'publicUsers'), where('isOnline', 'in', [true, false]), limit(50));
     const snapshot = await getDocs(q);
     return snapshot.docs
       .map(d => mapPublicUserDoc(d.data() as Record<string, unknown>))
@@ -258,7 +317,7 @@ export function subscribePublicUsersDirectory(
     return () => {};
   }
   const path = 'publicUsers';
-  const q = query(collection(db, 'publicUsers'), limit(50));
+  const q = query(collection(db, 'publicUsers'), where('isOnline', 'in', [true, false]), limit(50));
   return onSnapshot(
     q,
     snapshot => {
@@ -405,43 +464,72 @@ export function subscribeFirestoreDirectChats(
     return () => {};
   }
   const path = 'directChats';
-  const q = query(
-    collection(db, 'directChats'),
-    or(where('uidA', '==', sanitizedUid), where('uidB', '==', sanitizedUid)),
-    limit(50)
-  );
-  return onSnapshot(
-    q,
-    snapshot => {
-      const list: FirestoreDirectChatEntry[] = snapshot.docs
-        .map(d => {
-          const data = d.data() as Record<string, unknown>;
-          return {
-            chatId: String(data.chatId || d.id),
-            uidA: String(data.uidA || ''),
-            uidB: String(data.uidB || ''),
-            nameA: String(data.nameA || 'Usuario NAKEIC'),
-            nameB: String(data.nameB || 'Usuario NAKEIC'),
-            avatarA: typeof data.avatarA === 'string' ? data.avatarA : '',
-            avatarB: typeof data.avatarB === 'string' ? data.avatarB : '',
-            lastMessageText: typeof data.lastMessageText === 'string' ? data.lastMessageText : '',
-            lastMessageSenderUid: typeof data.lastMessageSenderUid === 'string' ? data.lastMessageSenderUid : '',
-            createdAtMs: timestampToMs(data.createdAt),
-            updatedAtMs: timestampToMs(data.updatedAt)
-          };
-        })
-        .sort((a, b) => b.updatedAtMs - a.updatedAtMs);
-      onChats(list);
-    },
-    error => {
-      if (onError) onError(error);
-      try {
-        handleFirestoreError(error, OperationType.LIST, path);
-      } catch {
-        // logged
-      }
+  const chatsMapA = new Map<string, FirestoreDirectChatEntry>();
+  const chatsMapB = new Map<string, FirestoreDirectChatEntry>();
+
+  const parseChatDoc = (id: string, data: Record<string, unknown>): FirestoreDirectChatEntry => ({
+    chatId: String(data.chatId || id),
+    uidA: String(data.uidA || ''),
+    uidB: String(data.uidB || ''),
+    nameA: String(data.nameA || 'Usuario NAKEIC'),
+    nameB: String(data.nameB || 'Usuario NAKEIC'),
+    avatarA: typeof data.avatarA === 'string' ? data.avatarA : '',
+    avatarB: typeof data.avatarB === 'string' ? data.avatarB : '',
+    lastMessageText: typeof data.lastMessageText === 'string' ? data.lastMessageText : '',
+    lastMessageSenderUid: typeof data.lastMessageSenderUid === 'string' ? data.lastMessageSenderUid : '',
+    createdAtMs: timestampToMs(data.createdAt),
+    updatedAtMs: timestampToMs(data.updatedAt)
+  });
+
+  const emitMerged = () => {
+    const merged = new Map<string, FirestoreDirectChatEntry>();
+    chatsMapA.forEach((v, k) => merged.set(k, v));
+    chatsMapB.forEach((v, k) => merged.set(k, v));
+    onChats(Array.from(merged.values()).sort((a, b) => b.updatedAtMs - a.updatedAtMs));
+  };
+
+  const handleListenerError = (error: unknown) => {
+    if (onError) onError(error);
+    try {
+      handleFirestoreError(error, OperationType.LIST, path);
+    } catch {
+      // logged
     }
+  };
+
+  const qA = query(collection(db, 'directChats'), where('uidA', '==', sanitizedUid), limit(50));
+  const qB = query(collection(db, 'directChats'), where('uidB', '==', sanitizedUid), limit(50));
+
+  const unsubA = onSnapshot(
+    qA,
+    snapshot => {
+      chatsMapA.clear();
+      snapshot.docs.forEach(d => {
+        const entry = parseChatDoc(d.id, d.data() as Record<string, unknown>);
+        chatsMapA.set(entry.chatId, entry);
+      });
+      emitMerged();
+    },
+    handleListenerError
   );
+
+  const unsubB = onSnapshot(
+    qB,
+    snapshot => {
+      chatsMapB.clear();
+      snapshot.docs.forEach(d => {
+        const entry = parseChatDoc(d.id, d.data() as Record<string, unknown>);
+        chatsMapB.set(entry.chatId, entry);
+      });
+      emitMerged();
+    },
+    handleListenerError
+  );
+
+  return () => {
+    unsubA();
+    unsubB();
+  };
 }
 
 export function subscribeFirestoreDirectMessages(

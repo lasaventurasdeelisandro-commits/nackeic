@@ -153,7 +153,7 @@ service cloud.firestore {
     // 5. Public Non-PII Profiles + E2EE Identity Public Key
     match /publicUsers/{userId} {
       allow get: if isValidId(userId) && isSignedIn();
-      allow list: if isSignedIn() && resource.data.uid is string;
+      allow list: if isSignedIn() && resource.data.isOnline in [true, false];
       allow create: if isValidId(userId) &&
         isEmailVerified() &&
         isOwner(userId) &&
