@@ -17,9 +17,11 @@ import { signInWithPopup, signInWithRedirect, getRedirectResult, onAuthStateChan
 import { auth, googleProvider, syncUserProfileToFirestore } from '../../firebase';
 import { useApp } from '../../context/AppContext';
 import { NakeicLogo } from '../common/NakeicLogo';
+import { getPublicAppOrigin } from '../../data/appConfig';
 
 interface AuthScreenProps {
   onComplete: () => void;
+  onBack?: () => void;
 }
 
 type AuthMode = 'otp' | 'password' | 'recover';
@@ -32,7 +34,7 @@ interface OtpProviderStatus {
   activeEmailProvider: string | null;
 }
 
-export const AuthScreen: React.FC<AuthScreenProps> = ({ onComplete }) => {
+export const AuthScreen: React.FC<AuthScreenProps> = ({ onComplete, onBack }) => {
   const { theme, applyAuthenticatedSession } = useApp();
   const [step, setStep] = useState<'welcome' | 'phone' | 'otp' | 'profile'>('welcome');
   const [authMode, setAuthMode] = useState<AuthMode>('otp');
@@ -504,7 +506,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onComplete }) => {
 
   const handleCopyBrowserUrl = () => {
     if (typeof window === 'undefined') return;
-    navigator.clipboard?.writeText?.(window.location.origin).catch(() => {});
+    navigator.clipboard?.writeText?.(getPublicAppOrigin()).catch(() => {});
     setCopiedAppLink(true);
     setTimeout(() => setCopiedAppLink(false), 2500);
   };
@@ -572,6 +574,18 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onComplete }) => {
       {/* 1. Welcome Screen */}
       {step === 'welcome' && (
         <div className="flex-1 min-h-full flex flex-col justify-between items-center text-center py-2">
+          {onBack && (
+            <div className="w-full flex justify-start">
+              <button
+                type="button"
+                onClick={onBack}
+                className="min-h-[40px] inline-flex items-center gap-1.5 text-xs font-medium text-slate-400 hover:text-white cursor-pointer"
+              >
+                <ArrowLeft className="w-4 h-4" />
+                <span>Inicio</span>
+              </button>
+            </div>
+          )}
           <div className="my-auto flex flex-col items-center gap-4">
             <NakeicLogo size="xl" variant="full" />
 

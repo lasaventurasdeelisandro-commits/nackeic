@@ -22,7 +22,7 @@ import {
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { BusinessProduct, ChatLabelType, QuickReply } from '../../types';
-import { OFFICIAL_CATALOG, QUICK_REPLIES, BUSINESS_LABELS } from '../../data/appConfig';
+import { BUSINESS_LABELS } from '../../data/appConfig';
 
 interface BusinessHubModalProps {
   isOpen: boolean;
@@ -41,8 +41,8 @@ export const BusinessHubModal: React.FC<BusinessHubModalProps> = ({
 }) => {
   const { theme, conversations, messages, currentUser } = useApp();
   const [activeTab, setActiveTab] = useState<'catalog' | 'profile' | 'replies' | 'labels' | 'analytics'>(initialTab);
-  const [catalog, setCatalog] = useState<BusinessProduct[]>(OFFICIAL_CATALOG);
-  const [quickReplies, setQuickReplies] = useState<QuickReply[]>(QUICK_REPLIES);
+  const [catalog, setCatalog] = useState<BusinessProduct[]>([]);
+  const [quickReplies, setQuickReplies] = useState<QuickReply[]>([]);
   const [newShortcut, setNewShortcut] = useState('');
   const [newReplyText, setNewReplyText] = useState('');
   const [showAddReply, setShowAddReply] = useState(false);
@@ -57,7 +57,7 @@ export const BusinessHubModal: React.FC<BusinessHubModalProps> = ({
   const [category, setCategory] = useState('Comercio y Servicios');
   const [hours, setHours] = useState('Lun - Sáb: 9:00 AM - 8:00 PM');
   const [address, setAddress] = useState('');
-  const [website, setWebsite] = useState('https://nakeic.chat');
+  const [website, setWebsite] = useState('');
   const [email, setEmail] = useState('');
   const [isSavedToast, setIsSavedToast] = useState(false);
 
@@ -68,14 +68,16 @@ export const BusinessHubModal: React.FC<BusinessHubModalProps> = ({
     fetch(`/api/business/catalog?userId=${encodeURIComponent(currentUser.id)}`)
       .then(r => (r.ok ? r.json() : null))
       .then(data => {
-        if (Array.isArray(data) && data.length > 0) setCatalog(data);
+        if (Array.isArray(data)) {
+          setCatalog(data.map((p: any) => ({ ...p, inStock: p.inStock !== false })));
+        }
       })
       .catch(() => {});
 
     fetch(`/api/business/quick-replies?userId=${encodeURIComponent(currentUser.id)}`)
       .then(r => (r.ok ? r.json() : null))
       .then(data => {
-        if (Array.isArray(data) && data.length > 0) {
+        if (Array.isArray(data)) {
           setQuickReplies(
             data.map((q: { shortcut: string; title?: string; text: string }) => ({
               shortcut: q.shortcut,
@@ -330,51 +332,61 @@ export const BusinessHubModal: React.FC<BusinessHubModalProps> = ({
                 </form>
               )}
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                {catalog.map(prod => (
-                  <div
-                    key={prod.id}
-                    className="rounded-2xl border p-3 flex flex-col justify-between transition-all hover:border-emerald-500/40"
-                    style={{
-                      backgroundColor: isDark ? 'rgba(255,255,255,0.03)' : '#F8FAFC',
-                      borderColor: isDark ? 'rgba(255,255,255,0.08)' : '#E2E8F0'
-                    }}
-                  >
-                    <div>
-                      <div className="relative w-full h-32 rounded-xl overflow-hidden mb-2.5 bg-black/30">
-                        <img
-                          src={prod.imageUrl}
-                          alt={prod.title}
-                          className="w-full h-full object-cover"
-                        />
-                        <span className="absolute top-2 right-2 px-2 py-0.5 rounded-lg bg-black/70 backdrop-blur-xs text-emerald-400 text-[11px] font-black">
-                          {prod.price}
-                        </span>
-                        <span className="absolute bottom-2 left-2 px-2 py-0.5 rounded-lg bg-slate-900/80 text-[10px] font-bold text-slate-300">
-                          {prod.category}
-                        </span>
+              {catalog.length === 0 ? (
+                <div className="py-10 px-4 text-center rounded-2xl border border-dashed border-white/15 space-y-2">
+                  <Store className="w-8 h-8 text-emerald-400 mx-auto opacity-80" />
+                  <p className="text-xs font-bold text-slate-200">Tu catálogo comercial está vacío</p>
+                  <p className="text-[11px] text-slate-400">
+                    Agrega tus propios productos o servicios reales con su precio para compartirlos directo en tus chats.
+                  </p>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {catalog.map(prod => (
+                    <div
+                      key={prod.id}
+                      className="rounded-2xl border p-3 flex flex-col justify-between transition-all hover:border-emerald-500/40"
+                      style={{
+                        backgroundColor: isDark ? 'rgba(255,255,255,0.03)' : '#F8FAFC',
+                        borderColor: isDark ? 'rgba(255,255,255,0.08)' : '#E2E8F0'
+                      }}
+                    >
+                      <div>
+                        <div className="relative w-full h-32 rounded-xl overflow-hidden mb-2.5 bg-black/30">
+                          <img
+                            src={prod.imageUrl}
+                            alt={prod.title}
+                            className="w-full h-full object-cover"
+                          />
+                          <span className="absolute top-2 right-2 px-2 py-0.5 rounded-lg bg-black/70 backdrop-blur-xs text-emerald-400 text-[11px] font-black">
+                            {prod.price}
+                          </span>
+                          <span className="absolute bottom-2 left-2 px-2 py-0.5 rounded-lg bg-slate-900/80 text-[10px] font-bold text-slate-300">
+                            {prod.category}
+                          </span>
+                        </div>
+                        <h4 className="text-xs font-bold line-clamp-1">{prod.title}</h4>
+                        <p className="text-[11px] text-slate-400 line-clamp-2 mt-0.5 leading-relaxed">
+                          {prod.description}
+                        </p>
                       </div>
-                      <h4 className="text-xs font-bold line-clamp-1">{prod.title}</h4>
-                      <p className="text-[11px] text-slate-400 line-clamp-2 mt-0.5 leading-relaxed">
-                        {prod.description}
-                      </p>
-                    </div>
 
-                    <div className="mt-3 pt-2 border-t border-white/5 flex items-center justify-between gap-2">
-                      <span className="text-[10px] text-emerald-400 font-semibold flex items-center gap-1">
-                        <Check className="w-3 h-3" /> En stock
-                      </span>
-                      <button
-                        onClick={() => handleSendProduct(prod)}
-                        className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-slate-950 text-xs font-black transition-all cursor-pointer shadow-sm active:scale-95"
-                      >
-                        <Send className="w-3 h-3" />
-                        <span>Compartir al Chat</span>
-                      </button>
+                      <div className="mt-3 pt-2 border-t border-white/5 flex items-center justify-between gap-2">
+                        <span className="text-[10px] text-emerald-400 font-semibold flex items-center gap-1">
+                          <Check className="w-3 h-3" /> En stock
+                        </span>
+                        <button
+                          onClick={() => handleSendProduct(prod)}
+                          className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-slate-950 text-xs font-black transition-all cursor-pointer shadow-sm active:scale-95"
+                        >
+                          <Send className="w-3 h-3" />
+                          <span>Compartir al Chat</span>
+                        </button>
+                      </div>
                     </div>
-                  </div>
-                ))}
-              </div>
+                  ))}
+                </div>
+              )}
             </div>
           )}
 
@@ -535,28 +547,38 @@ export const BusinessHubModal: React.FC<BusinessHubModalProps> = ({
                 </form>
               )}
 
-              <div className="space-y-2">
-                {quickReplies.map(qr => (
-                  <div
-                    key={qr.shortcut}
-                    className="p-3 rounded-2xl border flex items-start justify-between gap-3 transition-colors hover:bg-white/5"
-                    style={{
-                      backgroundColor: isDark ? 'rgba(255,255,255,0.02)' : '#F8FAFC',
-                      borderColor: isDark ? 'rgba(255,255,255,0.06)' : '#E2E8F0'
-                    }}
-                  >
-                    <div className="space-y-1 min-w-0">
-                      <div className="flex items-center gap-2">
-                        <span className="px-2 py-0.5 rounded-lg bg-emerald-500/20 text-emerald-400 font-mono font-bold text-[11px] border border-emerald-500/30">
-                          {qr.shortcut}
-                        </span>
-                        <span className="font-bold text-slate-200">{qr.title}</span>
+              {quickReplies.length === 0 ? (
+                <div className="py-8 px-4 text-center rounded-2xl border border-dashed border-white/15 space-y-1.5">
+                  <Zap className="w-7 h-7 text-cyan-400 mx-auto opacity-80" />
+                  <p className="text-xs font-bold text-slate-200">Aún no tienes respuestas rápidas guardadas</p>
+                  <p className="text-[11px] text-slate-400">
+                    Pulsa «Nueva» arriba para crear tus atajos reales (por ejemplo <span className="font-mono text-cyan-300">/hola</span>).
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  {quickReplies.map(qr => (
+                    <div
+                      key={qr.shortcut}
+                      className="p-3 rounded-2xl border flex items-start justify-between gap-3 transition-colors hover:bg-white/5"
+                      style={{
+                        backgroundColor: isDark ? 'rgba(255,255,255,0.02)' : '#F8FAFC',
+                        borderColor: isDark ? 'rgba(255,255,255,0.06)' : '#E2E8F0'
+                      }}
+                    >
+                      <div className="space-y-1 min-w-0">
+                        <div className="flex items-center gap-2">
+                          <span className="px-2 py-0.5 rounded-lg bg-emerald-500/20 text-emerald-400 font-mono font-bold text-[11px] border border-emerald-500/30">
+                            {qr.shortcut}
+                          </span>
+                          <span className="font-bold text-slate-200">{qr.title}</span>
+                        </div>
+                        <p className="text-slate-400 text-[11.5px] leading-relaxed">{qr.text}</p>
                       </div>
-                      <p className="text-slate-400 text-[11.5px] leading-relaxed">{qr.text}</p>
                     </div>
-                  </div>
-                ))}
-              </div>
+                  ))}
+                </div>
+              )}
             </div>
           )}
 

@@ -27,6 +27,7 @@ export interface UserPrivacySettings {
 
 export interface User {
   id: string;
+  firebaseUid?: string;
   phoneNumber: string;
   displayName: string;
   username: string;
@@ -35,6 +36,7 @@ export interface User {
   isOnline: boolean;
   lastSeen: string;
   fingerprint: string;
+  e2eePublicKey?: string;
   hasPassword?: boolean;
   hasPin?: boolean;
   blockedUserIds?: string[];
@@ -95,6 +97,7 @@ export interface Message {
   isViewedOnce?: boolean;
   isDeletedForEveryone?: boolean;
   deletedForUserIds?: string[];
+  isEncrypted?: boolean;
   reactions?: Record<string, string[]>; // emoji -> [userIds]
   disappearingSeconds?: number | null;
   // WhatsApp Business & Telegram features
@@ -230,6 +233,7 @@ export interface EphemeralStatus {
 
 export interface Contact {
   id: string;
+  firebaseUid?: string;
   name: string;
   username?: string;
   phoneNumber: string;
@@ -238,6 +242,8 @@ export interface Contact {
   isRegistered: boolean;
   isOnline?: boolean;
   lastSeen?: string | number;
+  e2eePublicKey?: string;
+  e2eeFingerprint?: string;
 }
 
 export interface ActiveCallState {
@@ -255,11 +261,18 @@ export interface ActiveCallState {
   isIncoming?: boolean;
   callerId?: string;
   targetUserId?: string;
+  callId?: string;
+  cloudCallId?: string;
   offerSdp?: any;
   isGroupCall?: boolean;
   groupTitle?: string;
   groupMembers?: { id: string; name: string; avatar: string }[];
   errorMessage?: string;
+  e2eeEnabled?: boolean;
+  e2eeSasCode?: string;
+  e2eeFrameMode?: 'aes-gcm-frames' | 'dtls-srtp';
+  callerE2eePubKey?: string;
+  callerFrameE2ee?: boolean;
 }
 
 export interface LiveComment {

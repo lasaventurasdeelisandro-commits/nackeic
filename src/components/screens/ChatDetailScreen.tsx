@@ -48,7 +48,7 @@ import {
   ShieldAlert
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
-import { Message, MessageType, BusinessProduct } from '../../types';
+import { Message, MessageType, BusinessProduct, QuickReply } from '../../types';
 import { CreatePollModal } from '../modals/CreatePollModal';
 import { ShareLocationModal } from '../modals/ShareLocationModal';
 import { ShareContactModal } from '../modals/ShareContactModal';
@@ -56,8 +56,13 @@ import { ForwardMessageModal } from '../modals/ForwardMessageModal';
 import { MessageInfoModal } from '../modals/MessageInfoModal';
 import { ViewOnceMediaModal } from '../modals/ViewOnceMediaModal';
 import { BusinessHubModal } from '../modals/BusinessHubModal';
-import { QUICK_REPLIES } from '../../data/appConfig';
-import { ensureClientE2eeIdentity } from '../../services/e2eeService';
+import {
+  ensureClientE2eeIdentity,
+  formatSafetyNumberFromHashes,
+  computeFingerprintHex,
+  parsePublicJwk
+} from '../../services/e2eeService';
+import { auth } from '../../firebase';
 
 export const ChatDetailScreen: React.FC = () => {
   const {
@@ -106,9 +111,28 @@ export const ChatDetailScreen: React.FC = () => {
   const chatMessages = activeConversationId ? messages[activeConversationId] || [] : [];
 
   const [inputText, setInputText] = useState('');
+  const [userQuickReplies, setUserQuickReplies] = useState<QuickReply[]>([]);
   const [showAttachMenu, setShowAttachMenu] = useState(false);
   const [showEmojiPicker, setShowEmojiPicker] = useState(false);
   const [showOptionsMenu, setShowOptionsMenu] = useState(false);
+
+  useEffect(() => {
+    if (!currentUser.id) return;
+    fetch(`/api/business/quick-replies?userId=${encodeURIComponent(currentUser.id)}`)
+      .then(r => (r.ok ? r.json() : null))
+      .then(data => {
+        if (Array.isArray(data)) {
+          setUserQuickReplies(
+            data.map((q: { shortcut: string; title?: string; text: string }) => ({
+              shortcut: q.shortcut,
+              title: q.title || q.shortcut.replace('/', ''),
+              text: q.text
+            }))
+          );
+        }
+      })
+      .catch(() => {});
+  }, [currentUser.id]);
 
   // In-chat message search state
   const [isSearchingInChat, setIsSearchingInChat] = useState(false);
@@ -574,7 +598,10 @@ export const ChatDetailScreen: React.FC = () => {
                     <span>Catálogo & Perfil Comercial</span>
                   </button>
                 ) : conversation.isSavedMessages ? (
-                  <span className="text-cyan-400">Nube personal NAKEIC</span>
+                  <span className="flex items-center gap-1 text-cyan-400">
+                    <Lock className="w-3 h-3 text-emerald-400 shrink-0" />
+                    <span>Nube personal cifrada E2EE</span>
+                  </span>
                 ) : conversation.isChannel ? (
                   <span className="text-sky-300">{(conversation.channelSubscribers || 14820).toLocaleString()} suscriptores</span>
                 ) : conversation.isGroup ? (
@@ -589,6 +616,9 @@ export const ChatDetailScreen: React.FC = () => {
                       }`}
                     />
                     <span>{directPeer?.isOnline ? 'En línea' : 'Desconectado'}</span>
+                    <span title="Cifrado de extremo a extremo (ECDH P-256 · AES-256-GCM)" className="inline-flex items-center text-emerald-400/90">
+                      <Lock className="w-3 h-3" />
+                    </span>
                   </span>
                 )}
               </div>
@@ -761,12 +791,41 @@ export const ChatDetailScreen: React.FC = () => {
               setSafetyLoading(true);
               setSafetyStatusMsg(null);
               const token = localStorage.getItem('nakeic_auth_token') || undefined;
-              const identity = await ensureClientE2eeIdentity(currentUser.id, token);
+              const fbUid = auth.currentUser?.uid || currentUser.firebaseUid;
+              const identity = await ensureClientE2eeIdentity(currentUser.id, token, fbUid);
               if (identity) setSelfFingerprint(identity.safetyFingerprint);
               const peerId = conversation.memberIds.find(id => id !== currentUser.id) || currentUser.id;
               const verifiedKey = `nakeic_e2ee_verified_${peerId}`;
               setSafetyVerified(localStorage.getItem(verifiedKey) === 'true');
-              if (token && peerId !== currentUser.id) {
+
+              if (conversation.isSavedMessages || peerId === currentUser.id) {
+                if (identity) {
+                  const personalCode = await formatSafetyNumberFromHashes(identity.safetyFingerprint, identity.safetyFingerprint);
+                  setSafetyNumber(personalCode);
+                  setPeerFingerprint(identity.safetyFingerprint);
+                } else {
+                  setSafetyNumber(null);
+                }
+                setSafetyStatusMsg('Llave personal ECDH P-256 activa: tus mensajes guardados se cifran con AES-256-GCM en este dispositivo.');
+                setSafetyLoading(false);
+                return;
+              }
+
+              // Resolve peer fingerprint directly from Cloud Firestore directory or public key
+              let resolvedPeerFp = directPeer?.e2eeFingerprint || '';
+              if (!resolvedPeerFp && directPeer?.e2eePublicKey) {
+                const parsed = parsePublicJwk(directPeer.e2eePublicKey);
+                if (parsed) {
+                  resolvedPeerFp = await computeFingerprintHex(JSON.stringify(parsed));
+                }
+              }
+
+              if (identity && resolvedPeerFp) {
+                const mutualCode = await formatSafetyNumberFromHashes(identity.safetyFingerprint, resolvedPeerFp);
+                setSafetyNumber(mutualCode);
+                setPeerFingerprint(resolvedPeerFp);
+                setSafetyStatusMsg('Claves públicas ECDH P-256 intercambiadas y verificadas de extremo a extremo.');
+              } else if (token && !peerId.startsWith('fs_')) {
                 try {
                   const res = await fetch('/api/e2ee/safety-number', {
                     method: 'POST',
@@ -780,14 +839,14 @@ export const ChatDetailScreen: React.FC = () => {
                     setSafetyStatusMsg('Claves públicas ECDH P-256 intercambiadas y verificadas en directorio.');
                   } else {
                     setSafetyNumber(null);
-                    setSafetyStatusMsg(d.error || 'El contacto aún no publica su clave pública ECDH P-256.');
+                    setSafetyStatusMsg(d.error || 'El contacto aún no ha actualizado su clave pública E2EE.');
                   }
                 } catch {
                   setSafetyStatusMsg('No se pudo consultar el directorio E2EE.');
                 }
               } else {
                 setSafetyNumber(null);
-                setSafetyStatusMsg(token ? 'Llave personal ECDH P-256 activa en este dispositivo.' : 'Inicia sesión OTP para sincronizar claves en el directorio.');
+                setSafetyStatusMsg('El contacto aún debe iniciar sesión para publicar su clave pública ECDH P-256.');
               }
               setSafetyLoading(false);
             }}
@@ -1271,6 +1330,11 @@ export const ChatDetailScreen: React.FC = () => {
                   {msg.isEdited && (
                     <span className="text-[10px] opacity-75 italic mr-0.5">Editado</span>
                   )}
+                  {msg.isEncrypted && !msg.isDeletedForEveryone && (
+                    <span className="inline-flex items-center text-emerald-300/90" title="Mensaje cifrado E2EE (AES-256-GCM)">
+                      <Lock className="w-2.5 h-2.5" />
+                    </span>
+                  )}
                   <span>{formatMsgTime(msg.timestamp)}</span>
 
                   {isMe && (
@@ -1563,7 +1627,7 @@ export const ChatDetailScreen: React.FC = () => {
       )}
 
       {/* WhatsApp Business Quick Replies Tray (Triggered by typing '/') */}
-      {inputText.startsWith('/') && (
+      {inputText.startsWith('/') && userQuickReplies.length > 0 && (
         <div
           className="mx-4 mb-2 p-3 rounded-2xl border shadow-xl shrink-0 z-30 animate-in slide-in-from-bottom-2 duration-150"
           style={{
@@ -1580,7 +1644,7 @@ export const ChatDetailScreen: React.FC = () => {
           </div>
 
           <div className="space-y-1.5 max-h-48 overflow-y-auto">
-            {QUICK_REPLIES.filter(r => r.shortcut.toLowerCase().startsWith(inputText.toLowerCase()) || r.title.toLowerCase().includes(inputText.slice(1).toLowerCase())).map(reply => (
+            {userQuickReplies.filter(r => r.shortcut.toLowerCase().startsWith(inputText.toLowerCase()) || r.title.toLowerCase().includes(inputText.slice(1).toLowerCase())).map(reply => (
               <button
                 key={reply.shortcut}
                 onClick={() => setInputText(reply.text)}

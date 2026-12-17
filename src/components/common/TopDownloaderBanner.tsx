@@ -15,7 +15,7 @@ import {
 import { usePWAInstall } from '../../hooks/usePWAInstall';
 
 interface TopDownloaderBannerProps {
-  onOpenModal: (tab?: 'qr' | 'install' | 'direct_apk' | 'builder') => void;
+  onOpenModal: (tab?: 'qr' | 'install' | 'direct_apk' | 'drive' | 'builder') => void;
 }
 
 export const TopDownloaderBanner: React.FC<TopDownloaderBannerProps> = ({ onOpenModal }) => {

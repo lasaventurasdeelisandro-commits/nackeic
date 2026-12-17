@@ -16,6 +16,7 @@ import {
 import { useApp } from '../../context/AppContext';
 import { CallRecord } from '../../types';
 import { Avatar } from '../common/Avatar';
+import { getPublicAppOrigin } from '../../data/appConfig';
 
 export const CallsTab: React.FC = () => {
   const { calls, contacts, theme, startCall, currentUser } = useApp();
@@ -23,10 +24,8 @@ export const CallsTab: React.FC = () => {
   const [showLinkModal, setShowLinkModal] = useState(false);
   const [copied, setCopied] = useState(false);
 
-  const callLink =
-    typeof window !== 'undefined'
-      ? `${window.location.origin}/?connect=${encodeURIComponent(currentUser.id)}`
-      : '';
+  const connectToken = currentUser.firebaseUid ? `fs_${currentUser.firebaseUid}` : currentUser.id;
+  const callLink = `${getPublicAppOrigin()}/?connect=${encodeURIComponent(connectToken)}`;
 
   const handleCopyLink = () => {
     if (!callLink) return;

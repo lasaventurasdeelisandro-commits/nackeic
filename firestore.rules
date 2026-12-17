@@ -31,10 +31,32 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isChatParticipant(data) {
+      return isSignedIn() && (request.auth.uid == data.uidA || request.auth.uid == data.uidB);
+    }
+
+    function isDirectChatMember(chatId) {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/directChats/$(chatId)) &&
+        (get(/databases/$(database)/documents/directChats/$(chatId)).data.uidA == request.auth.uid ||
+         get(/databases/$(database)/documents/directChats/$(chatId)).data.uidB == request.auth.uid);
+    }
+
+    function isCallParticipantData(data) {
+      return isSignedIn() && (request.auth.uid == data.callerUid || request.auth.uid == data.calleeUid);
+    }
+
+    function isCallParticipant(callId) {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/callSignals/$(callId)) &&
+        (get(/databases/$(database)/documents/callSignals/$(callId)).data.callerUid == request.auth.uid ||
+         get(/databases/$(database)/documents/callSignals/$(callId)).data.calleeUid == request.auth.uid);
+    }
+
     // 3. Entity Validation Blueprints
     function isValidPublicUserProfile(data, userId) {
       return data.keys().hasAll(['uid', 'displayName', 'username', 'isOnline', 'updatedAt']) &&
-        data.keys().hasOnly(['uid', 'displayName', 'username', 'bio', 'avatarUrl', 'isOnline', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'displayName', 'username', 'bio', 'avatarUrl', 'isOnline', 'e2eePublicKey', 'e2eeFingerprint', 'updatedAt']) &&
         data.uid is string && data.uid == userId && data.uid == request.auth.uid &&
         data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
         data.username is string && data.username.size() >= 1 && data.username.size() <= 40 &&
@@ -42,6 +64,8 @@ service cloud.firestore {
         (!('bio' in data) || (data.bio is string && data.bio.size() <= 240)) &&
         (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() <= 512)) &&
         data.isOnline is bool &&
+        (!('e2eePublicKey' in data) || (data.e2eePublicKey is string && data.e2eePublicKey.size() <= 512)) &&
+        (!('e2eeFingerprint' in data) || (data.e2eeFingerprint is string && data.e2eeFingerprint.size() >= 1 && data.e2eeFingerprint.size() <= 128 && data.e2eeFingerprint.matches('^[a-f0-9]+$'))) &&
         data.updatedAt is timestamp && data.updatedAt == request.time;
     }
 
@@ -55,13 +79,78 @@ service cloud.firestore {
         data.updatedAt is timestamp && data.updatedAt == request.time;
     }
 
+    function isValidDirectChat(data, chatId) {
+      return data.keys().hasAll(['chatId', 'uidA', 'uidB', 'nameA', 'nameB', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['chatId', 'uidA', 'uidB', 'nameA', 'nameB', 'avatarA', 'avatarB', 'lastMessageText', 'lastMessageSenderUid', 'createdAt', 'updatedAt']) &&
+        data.chatId is string && data.chatId == chatId && isValidId(data.chatId) &&
+        isValidId(data.uidA) && isValidId(data.uidB) && data.uidA != data.uidB &&
+        data.nameA is string && data.nameA.size() >= 1 && data.nameA.size() <= 80 &&
+        data.nameB is string && data.nameB.size() >= 1 && data.nameB.size() <= 80 &&
+        (!('avatarA' in data) || (data.avatarA is string && data.avatarA.size() <= 512)) &&
+        (!('avatarB' in data) || (data.avatarB is string && data.avatarB.size() <= 512)) &&
+        (!('lastMessageText' in data) || (data.lastMessageText is string && data.lastMessageText.size() <= 500)) &&
+        (!('lastMessageSenderUid' in data) || (data.lastMessageSenderUid is string && data.lastMessageSenderUid.size() <= 128)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp && data.updatedAt == request.time;
+    }
+
+    function isValidDirectMessage(data, chatId, messageId) {
+      return data.keys().hasAll(['id', 'chatId', 'senderUid', 'senderName', 'type', 'text', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'chatId', 'senderUid', 'senderName', 'type', 'text', 'mediaUrl', 'fileName', 'fileSize', 'durationSeconds', 'replyToId', 'replyToText', 'isDeleted', 'isEdited', 'createdAt', 'updatedAt']) &&
+        data.id is string && data.id == messageId && isValidId(data.id) &&
+        data.chatId is string && data.chatId == chatId && isValidId(data.chatId) &&
+        isValidId(data.senderUid) &&
+        data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 80 &&
+        data.type in ['text', 'image', 'video', 'voice', 'file', 'location', 'contact', 'poll'] &&
+        data.text is string && data.text.size() <= 8192 &&
+        (!('mediaUrl' in data) || (data.mediaUrl is string && data.mediaUrl.size() <= 2048)) &&
+        (!('fileName' in data) || (data.fileName is string && data.fileName.size() <= 255)) &&
+        (!('fileSize' in data) || (data.fileSize is string && data.fileSize.size() <= 64)) &&
+        (!('durationSeconds' in data) || (data.durationSeconds is number && data.durationSeconds >= 0 && data.durationSeconds <= 36000)) &&
+        (!('replyToId' in data) || (data.replyToId is string && data.replyToId.size() <= 128)) &&
+        (!('replyToText' in data) || (data.replyToText is string && data.replyToText.size() <= 500)) &&
+        (!('isDeleted' in data) || data.isDeleted is bool) &&
+        (!('isEdited' in data) || data.isEdited is bool) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp && data.updatedAt == request.time;
+    }
+
+    function isValidCallSignal(data, callId) {
+      return data.keys().hasAll(['callId', 'callerUid', 'calleeUid', 'callerName', 'isVideo', 'status', 'offerSdp', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['callId', 'callerUid', 'calleeUid', 'callerName', 'callerAvatar', 'calleeName', 'isVideo', 'status', 'offerSdp', 'answerSdp', 'callerE2eePubKey', 'calleeE2eePubKey', 'callerFrameE2ee', 'calleeFrameE2ee', 'createdAt', 'updatedAt']) &&
+        data.callId is string && data.callId == callId && isValidId(data.callId) &&
+        isValidId(data.callerUid) && isValidId(data.calleeUid) && data.callerUid != data.calleeUid &&
+        data.callerName is string && data.callerName.size() >= 1 && data.callerName.size() <= 80 &&
+        (!('callerAvatar' in data) || (data.callerAvatar is string && data.callerAvatar.size() <= 512)) &&
+        (!('calleeName' in data) || (data.calleeName is string && data.calleeName.size() <= 80)) &&
+        data.isVideo is bool &&
+        data.status in ['ringing', 'answered', 'rejected', 'ended'] &&
+        data.offerSdp is string && data.offerSdp.size() >= 10 && data.offerSdp.size() <= 16384 &&
+        (!('answerSdp' in data) || (data.answerSdp is string && data.answerSdp.size() <= 16384)) &&
+        (!('callerE2eePubKey' in data) || (data.callerE2eePubKey is string && data.callerE2eePubKey.size() <= 512)) &&
+        (!('calleeE2eePubKey' in data) || (data.calleeE2eePubKey is string && data.calleeE2eePubKey.size() <= 512)) &&
+        (!('callerFrameE2ee' in data) || data.callerFrameE2ee is bool) &&
+        (!('calleeFrameE2ee' in data) || data.calleeFrameE2ee is bool) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp && data.updatedAt == request.time;
+    }
+
+    function isValidCallCandidate(data, candidateId) {
+      return data.keys().hasAll(['id', 'senderUid', 'candidateJson', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'senderUid', 'candidateJson', 'createdAt']) &&
+        data.id is string && data.id == candidateId && isValidId(data.id) &&
+        isValidId(data.senderUid) &&
+        data.candidateJson is string && data.candidateJson.size() >= 2 && data.candidateJson.size() <= 4096 &&
+        data.createdAt is timestamp;
+    }
+
     // 4. Connection Health Check Document (read-only ping)
     match /test/connection {
       allow get: if true;
       allow list, write: if false;
     }
 
-    // 5. Public Non-PII Profiles
+    // 5. Public Non-PII Profiles + E2EE Identity Public Key
     match /publicUsers/{userId} {
       allow get: if isValidId(userId) && isSignedIn();
       allow list: if isSignedIn() && resource.data.uid is string;
@@ -74,7 +163,7 @@ service cloud.firestore {
         isOwner(userId) &&
         isValidPublicUserProfile(incoming(), userId) &&
         incoming().uid == existing().uid &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'username', 'bio', 'avatarUrl', 'isOnline', 'updatedAt']);
+        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'username', 'bio', 'avatarUrl', 'isOnline', 'e2eePublicKey', 'e2eeFingerprint', 'updatedAt']);
       allow delete: if isValidId(userId) && isOwner(userId);
     }
 
@@ -97,6 +186,94 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().diff(existing()).affectedKeys().hasOnly(['email', 'phoneNumber', 'updatedAt']);
       allow delete: if isValidId(userId) && docId == 'account' && isOwner(userId);
+    }
+
+    // 7. Cross-Device 1-on-1 Direct Chats & E2EE Messages
+    match /directChats/{chatId} {
+      allow get: if isValidId(chatId) && isChatParticipant(existing());
+      allow list: if isSignedIn() && (resource.data.uidA == request.auth.uid || resource.data.uidB == request.auth.uid);
+      allow create: if isValidId(chatId) &&
+        isEmailVerified() &&
+        isChatParticipant(incoming()) &&
+        isValidDirectChat(incoming(), chatId) &&
+        incoming().createdAt == request.time;
+      allow update: if isValidId(chatId) &&
+        isEmailVerified() &&
+        isChatParticipant(existing()) &&
+        isValidDirectChat(incoming(), chatId) &&
+        incoming().chatId == existing().chatId &&
+        incoming().uidA == existing().uidA &&
+        incoming().uidB == existing().uidB &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['nameA', 'nameB', 'avatarA', 'avatarB', 'lastMessageText', 'lastMessageSenderUid', 'updatedAt']);
+      allow delete: if false;
+
+      match /messages/{messageId} {
+        allow get: if isValidId(chatId) && isValidId(messageId) && isDirectChatMember(chatId);
+        allow list: if isValidId(chatId) && isDirectChatMember(chatId) && resource.data.senderUid is string;
+        allow create: if isValidId(chatId) &&
+          isValidId(messageId) &&
+          isEmailVerified() &&
+          isDirectChatMember(chatId) &&
+          incoming().senderUid == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          isValidDirectMessage(incoming(), chatId, messageId);
+        allow update: if isValidId(chatId) &&
+          isValidId(messageId) &&
+          isEmailVerified() &&
+          isDirectChatMember(chatId) &&
+          existing().senderUid == request.auth.uid &&
+          isValidDirectMessage(incoming(), chatId, messageId) &&
+          incoming().id == existing().id &&
+          incoming().chatId == existing().chatId &&
+          incoming().senderUid == existing().senderUid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['text', 'isDeleted', 'isEdited', 'updatedAt']);
+        allow delete: if isValidId(chatId) &&
+          isValidId(messageId) &&
+          isEmailVerified() &&
+          isDirectChatMember(chatId) &&
+          existing().senderUid == request.auth.uid;
+      }
+    }
+
+    // 8. Cross-Device E2EE WebRTC Call Signaling
+    match /callSignals/{callId} {
+      allow get: if isValidId(callId) && isCallParticipantData(existing());
+      allow list: if isSignedIn() && (resource.data.callerUid == request.auth.uid || resource.data.calleeUid == request.auth.uid);
+      allow create: if isValidId(callId) &&
+        isEmailVerified() &&
+        incoming().callerUid == request.auth.uid &&
+        incoming().status == 'ringing' &&
+        incoming().createdAt == request.time &&
+        isValidCallSignal(incoming(), callId);
+      allow update: if isValidId(callId) &&
+        isEmailVerified() &&
+        isCallParticipantData(existing()) &&
+        isValidCallSignal(incoming(), callId) &&
+        incoming().callId == existing().callId &&
+        incoming().callerUid == existing().callerUid &&
+        incoming().calleeUid == existing().calleeUid &&
+        incoming().offerSdp == existing().offerSdp &&
+        (!('callerE2eePubKey' in existing()) || incoming().callerE2eePubKey == existing().callerE2eePubKey) &&
+        (!('callerFrameE2ee' in existing()) || incoming().callerFrameE2ee == existing().callerFrameE2ee) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'answerSdp', 'calleeE2eePubKey', 'calleeFrameE2ee', 'updatedAt']);
+      allow delete: if isValidId(callId) && isCallParticipantData(existing());
+
+      match /candidates/{candidateId} {
+        allow get: if isValidId(callId) && isValidId(candidateId) && isCallParticipant(callId);
+        allow list: if isValidId(callId) && isCallParticipant(callId) && resource.data.senderUid is string;
+        allow create: if isValidId(callId) &&
+          isValidId(candidateId) &&
+          isEmailVerified() &&
+          isCallParticipant(callId) &&
+          incoming().senderUid == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          isValidCallCandidate(incoming(), candidateId);
+        allow update: if false;
+        allow delete: if isValidId(callId) && isValidId(candidateId) && isCallParticipant(callId);
+      }
     }
   }
 }

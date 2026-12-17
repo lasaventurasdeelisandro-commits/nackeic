@@ -108,31 +108,15 @@ export const BUSINESS_LABELS: Record<string, { id: string; name: string; color: 
   lead: { id: 'lead', name: 'Prospecto', color: '#3B82F6', bgHex: 'rgba(59, 130, 246, 0.2)' }
 };
 
-export const QUICK_REPLIES: QuickReply[] = [
-  { shortcut: '/gracias', title: 'Agradecimiento', text: '¡Muchas gracias por comunicarte con nosotros! ¿En qué más podemos ayudarte hoy? 😊' },
-  { shortcut: '/horario', title: 'Horario comercial', text: '🕒 Nuestro horario de atención comercial es de Lunes a Sábado de 9:00 AM a 8:00 PM.' },
-  { shortcut: '/catalogo', title: 'Catálogo de productos', text: '🛍️ Puedes consultar nuestro catálogo oficial actualizado en la pestaña de tienda o aquí en el chat.' },
-  { shortcut: '/pago', title: 'Métodos de pago', text: '💳 Aceptamos transferencias bancarias directas y pagos protegidos.' },
-  { shortcut: '/soporte', title: 'Soporte técnico', text: '🛠️ Un asesor técnico te atenderá de inmediato.' }
-];
+export const PUBLIC_APP_URL = 'https://ais-pre-t4xogzbojhck4edijlzegi-151378173853.us-east1.run.app';
 
-export const OFFICIAL_CATALOG: BusinessProduct[] = [
-  {
-    id: 'prod_1',
-    title: 'NAKEIC Titan Security Phone',
-    price: '$799 USD',
-    category: 'Dispositivos',
-    description: 'Smartphone con chip de seguridad dedicado, OS sin rastreo y cifrado cuántico.',
-    imageUrl: '/nakeic_logo.jpg',
-    inStock: true
-  },
-  {
-    id: 'prod_2',
-    title: 'Llave Criptográfica FIDO2 NFC',
-    price: '$65 USD',
-    category: 'Seguridad',
-    description: 'Llave física USB-C y NFC para autenticación sin contraseña y firmas biométricas.',
-    imageUrl: '/nakeic_logo.jpg',
-    inStock: true
+export function getPublicAppOrigin(): string {
+  if (typeof window === 'undefined') return PUBLIC_APP_URL;
+  const { origin, hostname } = window.location;
+  if (hostname.includes('ais-dev-')) {
+    return origin.replace('ais-dev-', 'ais-pre-');
   }
-];
+  return origin;
+}
+
+

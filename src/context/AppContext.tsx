@@ -15,9 +15,34 @@ import {
 import { PRESET_THEMES } from '../data/appConfig';
 import { realtime } from '../services/realtimeService';
 import { liveService } from '../services/liveService';
-import { ensureClientE2eeIdentity } from '../services/e2eeService';
-import { signOut } from 'firebase/auth';
-import { auth } from '../firebase';
+import {
+  ensureClientE2eeIdentity,
+  getCachedE2eeIdentity,
+  parsePublicJwk,
+  encryptChatMessageE2ee,
+  decryptChatMessageE2ee,
+  isE2eeEnvelope
+} from '../services/e2eeService';
+import { soundEffects } from '../services/soundEffects';
+import { signOut, onAuthStateChanged } from 'firebase/auth';
+import { doc, getDoc } from 'firebase/firestore';
+import {
+  auth,
+  db,
+  fetchPublicUsersDirectory,
+  syncUserProfileToFirestore,
+  subscribePublicUsersDirectory,
+  setUserOnlinePresenceInFirestore,
+  ensureFirestoreDirectChat,
+  subscribeFirestoreDirectChats,
+  subscribeFirestoreDirectMessages,
+  sendFirestoreDirectMessage,
+  editFirestoreDirectMessage,
+  softDeleteFirestoreDirectMessage,
+  subscribeIncomingFirestoreCalls,
+  PublicUserDirectoryEntry,
+  FirestoreDirectChatEntry
+} from '../firebase';
 
 const memoryStorageFallback: Record<string, string> = {};
 
@@ -74,6 +99,7 @@ interface AppContextType {
   logoutSession: () => Promise<void>;
   registerOrSwitchUser: (userData: { phoneNumber: string; displayName: string; username?: string; bio?: string; avatarUrl?: string; otpCode?: string }) => Promise<void>;
   availableUsers: User[];
+  refreshContacts: () => Promise<void>;
   activeLiveRooms: LiveStreamRoom[];
   pendingLiveNav: { roomId?: string; startBroadcast?: boolean; ts: number } | null;
   openLiveRoom: (roomId?: string, startBroadcast?: boolean) => void;
@@ -254,6 +280,16 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const audioChunksRef = useRef<Blob[]>([]);
   const recordTimerRef = useRef<any>(null);
   const offlineQueueRef = useRef<{ conversationId: string; text: string; type: MessageType; attachment?: Partial<Message> }[]>([]);
+  const localServerUsersRef = useRef<User[]>([]);
+  const firestoreDirectoryRef = useRef<PublicUserDirectoryEntry[]>([]);
+  const serverConversationsRef = useRef<Conversation[]>([]);
+  const cloudDirectChatsRef = useRef<FirestoreDirectChatEntry[]>([]);
+  const activeConvIdRef = useRef<string | null>(null);
+  const currentUserRef = useRef<User>(currentUser);
+  const contactsRef = useRef<Contact[]>(contacts);
+  const conversationsRef = useRef<Conversation[]>(conversations);
+  const peerJwkCacheRef = useRef<Record<string, JsonWebKey>>({});
+  const decryptedPreviewCacheRef = useRef<Record<string, string>>({});
 
   // Active call state
   const [activeCall, setActiveCall] = useState<ActiveCallState>({
@@ -268,6 +304,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     durationSeconds: 0,
     status: 'connecting'
   });
+  const activeCallRef = useRef<ActiveCallState>(activeCall);
   const callTimerRef = useRef<any>(null);
 
   const setTheme = (newTheme: ThemeConfig) => {
@@ -283,10 +320,45 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     });
   };
 
+  useEffect(() => {
+    activeConvIdRef.current = activeConversationId;
+  }, [activeConversationId]);
+
+  useEffect(() => {
+    currentUserRef.current = currentUser;
+  }, [currentUser]);
+
+  useEffect(() => {
+    contactsRef.current = contacts;
+  }, [contacts]);
+
+  useEffect(() => {
+    conversationsRef.current = conversations;
+  }, [conversations]);
+
+  useEffect(() => {
+    activeCallRef.current = activeCall;
+  }, [activeCall]);
+
   const updateCurrentUser = (updates: Partial<User>) => {
     setCurrentUser(prev => {
       const next = { ...prev, ...updates };
       safeStorageSet('nakeic_user', JSON.stringify(next));
+      const fbUser = auth.currentUser;
+      if (fbUser && fbUser.emailVerified) {
+        const cachedE2ee = getCachedE2eeIdentity(next.id, fbUser.uid);
+        syncUserProfileToFirestore({
+          uid: fbUser.uid,
+          displayName: next.displayName || fbUser.displayName || 'Usuario NAKEIC',
+          username: next.username || 'usuario_nakeic',
+          bio: next.bio || '',
+          avatarUrl: next.avatarUrl || '',
+          email: fbUser.email || '',
+          phoneNumber: next.phoneNumber || undefined,
+          e2eePublicKey: cachedE2ee ? JSON.stringify(cachedE2ee.publicJwk) : next.e2eePublicKey,
+          e2eeFingerprint: cachedE2ee?.safetyFingerprint || next.fingerprint || undefined
+        }).catch(() => {});
+      }
       return next;
     });
   };
@@ -320,7 +392,31 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         userName: fullUser.displayName,
         userAvatar: fullUser.avatarUrl
       });
-      ensureClientE2eeIdentity(fullUser.id, activeTok).catch(() => {});
+      const fbUid = auth.currentUser?.uid || fullUser.firebaseUid;
+      ensureClientE2eeIdentity(fullUser.id, activeTok, fbUid)
+        .then(identity => {
+          if (!identity) return;
+          const pubStr = JSON.stringify(identity.publicJwk);
+          setCurrentUser(prev => {
+            const next = { ...prev, e2eePublicKey: pubStr, fingerprint: identity.safetyFingerprint };
+            safeStorageSet('nakeic_user', JSON.stringify(next));
+            return next;
+          });
+          if (auth.currentUser && auth.currentUser.emailVerified) {
+            syncUserProfileToFirestore({
+              uid: auth.currentUser.uid,
+              displayName: fullUser.displayName || auth.currentUser.displayName || 'Usuario NAKEIC',
+              username: fullUser.username || 'usuario_nakeic',
+              bio: fullUser.bio || '',
+              avatarUrl: fullUser.avatarUrl || '',
+              email: auth.currentUser.email || '',
+              phoneNumber: fullUser.phoneNumber || undefined,
+              e2eePublicKey: pubStr,
+              e2eeFingerprint: identity.safetyFingerprint
+            }).catch(() => {});
+          }
+        })
+        .catch(() => {});
       fetchInitialData(fullUser.id);
     }
   };
@@ -332,6 +428,9 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         headers: { ...getAuthHeaders() }
       });
     } catch (_) {}
+    if (auth.currentUser?.uid) {
+      await setUserOnlinePresenceInFirestore(auth.currentUser.uid, false);
+    }
     try {
       await signOut(auth);
     } catch (_) {}
@@ -343,6 +442,10 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     setCurrentUser(EMPTY_USER);
     setActiveConversationId(null);
     setPendingLiveNav(null);
+    localServerUsersRef.current = [];
+    firestoreDirectoryRef.current = [];
+    serverConversationsRef.current = [];
+    cloudDirectChatsRef.current = [];
     setConversations([]);
     setMessages({});
     setStatuses([]);
@@ -388,8 +491,317 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       userName: fullUser.displayName,
       userAvatar: fullUser.avatarUrl
     });
-    ensureClientE2eeIdentity(fullUser.id, data.token).catch(() => {});
+    ensureClientE2eeIdentity(fullUser.id, data.token, auth.currentUser?.uid || fullUser.firebaseUid).catch(() => {});
     fetchInitialData(fullUser.id);
+  };
+
+  const resolvePeerPublicJwk = async (conversationId: string): Promise<JsonWebKey | null> => {
+    const myLocalId = currentUserRef.current.id;
+    const myFbUid = auth.currentUser?.uid || currentUserRef.current.firebaseUid;
+    const token = safeStorageGet('nakeic_auth_token') || undefined;
+    const identity = await ensureClientE2eeIdentity(myLocalId, token, myFbUid);
+    if (!identity) return null;
+
+    const conv = conversationsRef.current.find(c => c.id === conversationId)
+      || serverConversationsRef.current.find(c => c.id === conversationId);
+
+    if (conv?.isSavedMessages) {
+      return identity.publicJwk;
+    }
+    if (conv && (conv.isGroup || conv.isChannel)) {
+      return null;
+    }
+
+    if (conversationId.startsWith('dm_')) {
+      const cloudChat = cloudDirectChatsRef.current.find(c => c.chatId === conversationId);
+      let peerUid: string | undefined;
+      if (cloudChat && myFbUid) {
+        peerUid = cloudChat.uidA === myFbUid ? cloudChat.uidB : cloudChat.uidA;
+      } else if (myFbUid) {
+        const parts = conversationId.slice(3).split('_');
+        if (parts.length === 2) {
+          peerUid = parts[0] === myFbUid ? parts[1] : parts[0];
+        }
+      }
+      if (!peerUid) return null;
+
+      if (peerJwkCacheRef.current[peerUid]) {
+        return peerJwkCacheRef.current[peerUid];
+      }
+
+      const dirEntry = firestoreDirectoryRef.current.find(u => u.uid === peerUid);
+      const parsedDir = parsePublicJwk(dirEntry?.e2eePublicKey);
+      if (parsedDir) {
+        peerJwkCacheRef.current[peerUid] = parsedDir;
+        return parsedDir;
+      }
+
+      try {
+        const snap = await getDoc(doc(db, 'publicUsers', peerUid));
+        if (snap.exists()) {
+          const data = snap.data();
+          const parsedSnap = parsePublicJwk(data?.e2eePublicKey);
+          if (parsedSnap) {
+            peerJwkCacheRef.current[peerUid] = parsedSnap;
+            return parsedSnap;
+          }
+        }
+      } catch {
+        // ignore lookup failure
+      }
+      return null;
+    }
+
+    // Local direct conversation
+    const peerId = conv?.memberIds.find(id => id !== myLocalId);
+    if (!peerId) return null;
+
+    if (peerJwkCacheRef.current[peerId]) {
+      return peerJwkCacheRef.current[peerId];
+    }
+
+    const contactMatch = contactsRef.current.find(c => c.id === peerId);
+    const parsedContact = parsePublicJwk(contactMatch?.e2eePublicKey);
+    if (parsedContact) {
+      peerJwkCacheRef.current[peerId] = parsedContact;
+      return parsedContact;
+    }
+
+    if (token && !peerId.startsWith('fs_')) {
+      try {
+        const res = await fetch(`/api/e2ee/keys/${encodeURIComponent(peerId)}`, {
+          headers: { Authorization: `Bearer ${token}` }
+        });
+        if (res.ok) {
+          const d = await res.json();
+          const parsedApi = parsePublicJwk(d?.bundle?.identityPublicKey);
+          if (parsedApi) {
+            peerJwkCacheRef.current[peerId] = parsedApi;
+            return parsedApi;
+          }
+        }
+      } catch {
+        // ignore
+      }
+    }
+
+    return null;
+  };
+
+  const schedulePreviewDecrypt = (conversationId: string, rawLastText: string) => {
+    const cacheKey = `${conversationId}:${rawLastText}`;
+    if (decryptedPreviewCacheRef.current[cacheKey]) return;
+    decryptedPreviewCacheRef.current[cacheKey] = '🔒 Mensaje cifrado E2EE';
+    (async () => {
+      const token = safeStorageGet('nakeic_auth_token') || undefined;
+      const myFbUid = auth.currentUser?.uid || currentUserRef.current.firebaseUid;
+      const identity = await ensureClientE2eeIdentity(currentUserRef.current.id, token, myFbUid);
+      const peerJwk = await resolvePeerPublicJwk(conversationId);
+      const dec = await decryptChatMessageE2ee({
+        conversationId,
+        rawText: rawLastText,
+        localPrivateJwk: identity?.privateJwk,
+        localPublicJwk: identity?.publicJwk,
+        peerPublicJwk: peerJwk
+      });
+      if (dec.decrypted && dec.text) {
+        decryptedPreviewCacheRef.current[cacheKey] = dec.text;
+        setConversations(prev =>
+          prev.map(c =>
+            c.id === conversationId && c.lastMessage
+              ? { ...c, lastMessage: { ...c.lastMessage, text: dec.text, isEncrypted: true } }
+              : c
+          )
+        );
+      }
+    })().catch(() => {});
+  };
+
+  const rebuildMergedContacts = (activeUserIdOverride?: string) => {
+    const activeUserId = activeUserIdOverride || currentUserRef.current.id;
+    if (!activeUserId) return;
+
+    const myFirebaseUid = auth.currentUser?.uid || currentUserRef.current.firebaseUid;
+    const myUsernameLower = (currentUserRef.current.username || '').toLowerCase();
+    const mergedUsers: User[] = [...localServerUsersRef.current];
+
+    for (const fsUser of firestoreDirectoryRef.current) {
+      if (myFirebaseUid && fsUser.uid === myFirebaseUid) continue;
+      const parsedFsJwk = parsePublicJwk(fsUser.e2eePublicKey);
+      if (parsedFsJwk) {
+        peerJwkCacheRef.current[fsUser.uid] = parsedFsJwk;
+      }
+      const fsUsernameLower = (fsUser.username || '').toLowerCase();
+      const existingIdx = mergedUsers.findIndex(
+        u =>
+          u.firebaseUid === fsUser.uid ||
+          (fsUsernameLower && (u.username || '').toLowerCase() === fsUsernameLower)
+      );
+      if (existingIdx >= 0) {
+        mergedUsers[existingIdx] = {
+          ...mergedUsers[existingIdx],
+          firebaseUid: fsUser.uid,
+          displayName: fsUser.displayName || mergedUsers[existingIdx].displayName,
+          avatarUrl: fsUser.avatarUrl || mergedUsers[existingIdx].avatarUrl,
+          bio: fsUser.bio || mergedUsers[existingIdx].bio,
+          isOnline: Boolean(fsUser.isOnline || mergedUsers[existingIdx].isOnline),
+          fingerprint: fsUser.e2eeFingerprint || mergedUsers[existingIdx].fingerprint,
+          e2eePublicKey: fsUser.e2eePublicKey || mergedUsers[existingIdx].e2eePublicKey
+        };
+      } else {
+        mergedUsers.push({
+          id: `fs_${fsUser.uid}`,
+          firebaseUid: fsUser.uid,
+          phoneNumber: '',
+          displayName: fsUser.displayName,
+          username: fsUser.username,
+          bio: fsUser.bio || 'Usuario en NAKEIC',
+          avatarUrl: fsUser.avatarUrl || '',
+          isOnline: fsUser.isOnline,
+          lastSeen: fsUser.isOnline ? 'En línea' : '',
+          fingerprint: fsUser.e2eeFingerprint || '',
+          e2eePublicKey: fsUser.e2eePublicKey
+        });
+      }
+    }
+
+    setAvailableUsers(mergedUsers);
+    const contactsList: Contact[] = mergedUsers
+      .filter(u => {
+        if (u.id === activeUserId) return false;
+        if (myFirebaseUid && u.firebaseUid === myFirebaseUid) return false;
+        if (myUsernameLower && (u.username || '').toLowerCase() === myUsernameLower && u.id.startsWith('fs_')) return false;
+        return true;
+      })
+      .map(u => ({
+        id: u.id,
+        firebaseUid: u.firebaseUid,
+        name: u.displayName,
+        username: u.username,
+        phoneNumber: u.phoneNumber || '',
+        avatarUrl: u.avatarUrl || '',
+        bio: u.bio || '',
+        isRegistered: true,
+        isOnline: Boolean(u.isOnline),
+        lastSeen: u.lastSeen,
+        e2eePublicKey: u.e2eePublicKey,
+        e2eeFingerprint: u.fingerprint || undefined
+      }));
+    setContacts(contactsList);
+  };
+
+  const mergeAndSetConversations = () => {
+    const myUid = auth.currentUser?.uid || currentUserRef.current.firebaseUid || '';
+    const myLocalId = currentUserRef.current.id;
+
+    const cloudMapped: Conversation[] = cloudDirectChatsRef.current.map(c => {
+      const amA = c.uidA === myUid;
+      const peerUid = amA ? c.uidB : c.uidA;
+      const peerFromFs = firestoreDirectoryRef.current.find(u => u.uid === peerUid);
+      const peerFromLocal = localServerUsersRef.current.find(u => u.firebaseUid === peerUid);
+      const peerMemberId = peerFromLocal?.id || `fs_${peerUid}`;
+      const peerTitle = peerFromFs?.displayName || peerFromLocal?.displayName || (amA ? c.nameB : c.nameA);
+      const peerAvatar = peerFromFs?.avatarUrl || peerFromLocal?.avatarUrl || (amA ? c.avatarB : c.avatarA) || '/nakeic_logo.jpg';
+
+      let lastTextDisplay = c.lastMessageText;
+      let lastIsEnc = false;
+      if (lastTextDisplay && isE2eeEnvelope(lastTextDisplay)) {
+        lastIsEnc = true;
+        const cacheKey = `${c.chatId}:${lastTextDisplay}`;
+        const cached = decryptedPreviewCacheRef.current[cacheKey];
+        if (cached) {
+          lastTextDisplay = cached;
+        } else {
+          schedulePreviewDecrypt(c.chatId, lastTextDisplay);
+          lastTextDisplay = '🔒 Mensaje cifrado E2EE';
+        }
+      }
+
+      return {
+        id: c.chatId,
+        title: peerTitle,
+        isGroup: false,
+        avatarUrl: peerAvatar,
+        unreadCount: 0,
+        isPinned: false,
+        isMuted: false,
+        memberIds: [myLocalId, peerMemberId],
+        lastMessage: lastTextDisplay
+          ? {
+              id: 'last_' + c.chatId,
+              conversationId: c.chatId,
+              senderId: c.lastMessageSenderUid === myUid ? myLocalId : peerMemberId,
+              senderName: c.lastMessageSenderUid === myUid ? currentUserRef.current.displayName : peerTitle,
+              text: lastTextDisplay,
+              type: 'text',
+              status: 'delivered',
+              timestamp: c.updatedAtMs,
+              isEncrypted: lastIsEnc
+            }
+          : undefined
+      };
+    });
+
+    const serverFiltered = serverConversationsRef.current.filter(c => {
+      if (c.isGroup || c.isSavedMessages || c.isChannel) return true;
+      // Avoid duplicate 1-on-1 Express chat if a cloud dm_ chat exists for the same peer
+      const peerId = c.memberIds.find(id => id !== myLocalId);
+      const peerLocal = localServerUsersRef.current.find(u => u.id === peerId);
+      if (peerLocal?.firebaseUid && cloudMapped.some(cc => cc.memberIds.includes(peerId || ''))) {
+        return false;
+      }
+      return true;
+    }).map(c => {
+      const rawLast = c.lastMessage?.text;
+      if (rawLast && isE2eeEnvelope(rawLast)) {
+        const cacheKey = `${c.id}:${rawLast}`;
+        const cached = decryptedPreviewCacheRef.current[cacheKey];
+        if (cached) {
+          return { ...c, lastMessage: { ...c.lastMessage!, text: cached, isEncrypted: true } };
+        }
+        schedulePreviewDecrypt(c.id, rawLast);
+        return { ...c, lastMessage: { ...c.lastMessage!, text: '🔒 Mensaje cifrado E2EE', isEncrypted: true } };
+      }
+      return c;
+    });
+
+    setConversations(prev => {
+      const prevMap = new Map(prev.map(item => [item.id, item]));
+      const mergedCloud = cloudMapped.map(cm => {
+        const old = prevMap.get(cm.id);
+        return {
+          ...cm,
+          isPinned: old?.isPinned ?? cm.isPinned,
+          isMuted: old?.isMuted ?? cm.isMuted,
+          isArchived: old?.isArchived ?? cm.isArchived,
+          unreadCount: activeConvIdRef.current === cm.id ? 0 : old?.unreadCount ?? cm.unreadCount
+        };
+      });
+      return [...mergedCloud, ...serverFiltered];
+    });
+  };
+
+  // Refresh Users / Contacts Directory (Server + Global Firestore Public Profiles)
+  const refreshContacts = async (userIdOverride?: string): Promise<void> => {
+    const activeUserId = userIdOverride || currentUser.id;
+    if (!activeUserId) return;
+
+    try {
+      const [usersRes, firestoreUsers] = await Promise.all([
+        fetch('/api/users').catch(() => null),
+        auth.currentUser?.uid ? fetchPublicUsersDirectory().catch(() => []) : Promise.resolve([])
+      ]);
+
+      const localUsers: any[] = usersRes && usersRes.ok ? await usersRes.json().catch(() => []) : [];
+      localServerUsersRef.current = Array.isArray(localUsers) ? localUsers : [];
+      if (Array.isArray(firestoreUsers) && firestoreUsers.length > 0) {
+        firestoreDirectoryRef.current = firestoreUsers;
+      }
+      rebuildMergedContacts(activeUserId);
+      mergeAndSetConversations();
+    } catch (e) {
+      console.warn('Notice refreshing contacts directory:', e);
+    }
   };
 
   // Initial Data Fetcher from Server
@@ -397,60 +809,43 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     try {
       const authHeader = getAuthHeaders();
 
-      // 1. Fetch Users / Contacts
-      const usersRes = await fetch('/api/users');
-      if (usersRes.ok) {
-        const usersList: any[] = await usersRes.json();
-        setAvailableUsers(usersList);
-        const contactsList: Contact[] = usersList
-          .filter(u => u.id !== userId)
-          .map(u => ({
-            id: u.id,
-            name: u.displayName,
-            username: u.username,
-            phoneNumber: u.phoneNumber,
-            avatarUrl: u.avatarUrl,
-            bio: u.bio,
-            isRegistered: true,
-            isOnline: Boolean(u.isOnline),
-            lastSeen: u.lastSeen
-          }));
-        setContacts(contactsList);
-      }
+      // 1. Fetch Users / Contacts (server + global Firestore directory)
+      await refreshContacts(userId);
 
       // 2. Fetch Conversations
       const convsRes = await fetch(`/api/conversations?userId=${userId}`, { headers: authHeader });
       if (convsRes.ok) {
         const convsList: any[] = await convsRes.json();
-        if (convsList.length > 0) {
-          const mapped: Conversation[] = convsList.map(c => ({
-            id: c.id,
-            title: c.title,
-            isGroup: c.type === 'group',
-            avatarUrl: c.avatarUrl || '/nakeic_logo.jpg',
-            unreadCount: c.unreadCounts?.[userId] || 0,
-            isPinned: !!c.isPinned,
-            isMuted: !!c.isMuted,
-            isSavedMessages: !!c.isSavedMessages,
-            isBusiness: !!c.isBusiness,
-            isChannel: !!c.isChannel,
-            channelSubscribers: c.channelSubscribers,
-            label: c.label,
-            businessProfile: c.businessProfile,
-            memberIds: c.participantIds || [],
-            lastMessage: c.lastMessageText ? {
-              id: 'last_' + c.id,
-              conversationId: c.id,
-              senderId: '',
-              senderName: '',
-              text: c.lastMessageText,
-              type: 'text',
-              status: 'delivered',
-              timestamp: c.lastMessageTime || Date.now()
-            } : undefined
-          }));
-          setConversations(mapped);
-        }
+        const mapped: Conversation[] = Array.isArray(convsList)
+          ? convsList.map(c => ({
+              id: c.id,
+              title: c.title,
+              isGroup: c.type === 'group',
+              avatarUrl: c.avatarUrl || '/nakeic_logo.jpg',
+              unreadCount: c.unreadCounts?.[userId] || 0,
+              isPinned: !!c.isPinned,
+              isMuted: !!c.isMuted,
+              isSavedMessages: !!c.isSavedMessages,
+              isBusiness: !!c.isBusiness,
+              isChannel: !!c.isChannel,
+              channelSubscribers: c.channelSubscribers,
+              label: c.label,
+              businessProfile: c.businessProfile,
+              memberIds: c.participantIds || [],
+              lastMessage: c.lastMessageText ? {
+                id: 'last_' + c.id,
+                conversationId: c.id,
+                senderId: '',
+                senderName: '',
+                text: c.lastMessageText,
+                type: 'text',
+                status: 'delivered',
+                timestamp: c.lastMessageTime || Date.now()
+              } : undefined
+            }))
+          : [];
+        serverConversationsRef.current = mapped;
+        mergeAndSetConversations();
       }
 
       // 3. Fetch Statuses
@@ -480,51 +875,179 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     }
   };
 
-  // Fetch conversation messages when conversation opens
+  // Fetch / Subscribe to conversation messages when conversation opens
   useEffect(() => {
     if (!activeConversationId) return;
+    let cancelled = false;
+
+    if (activeConversationId.startsWith('dm_')) {
+      const myUid = auth.currentUser?.uid || currentUserRef.current.firebaseUid || '';
+      let initialSnapshotLoaded = false;
+      let prevCount = 0;
+
+      const unsubMessages = subscribeFirestoreDirectMessages(
+        activeConversationId,
+        async fsMsgs => {
+          const token = safeStorageGet('nakeic_auth_token') || undefined;
+          const identity = await ensureClientE2eeIdentity(currentUserRef.current.id, token, myUid);
+          const peerJwk = await resolvePeerPublicJwk(activeConversationId);
+
+          const mapped: Message[] = await Promise.all(
+            fsMsgs.map(async m => {
+              if (m.isDeleted) {
+                return {
+                  id: m.id,
+                  conversationId: activeConversationId,
+                  senderId: m.senderUid === myUid ? currentUserRef.current.id : `fs_${m.senderUid}`,
+                  senderName: m.senderName,
+                  text: 'Este mensaje fue eliminado.',
+                  type: m.type,
+                  status: 'delivered',
+                  timestamp: m.createdAtMs,
+                  isEdited: m.isEdited,
+                  isDeletedForEveryone: true,
+                  isEncrypted: false
+                };
+              }
+              const dec = await decryptChatMessageE2ee({
+                conversationId: activeConversationId,
+                rawText: m.text,
+                localPrivateJwk: identity?.privateJwk,
+                localPublicJwk: identity?.publicJwk,
+                peerPublicJwk: peerJwk
+              });
+
+              return {
+                id: m.id,
+                conversationId: activeConversationId,
+                senderId: m.senderUid === myUid ? currentUserRef.current.id : `fs_${m.senderUid}`,
+                senderName: m.senderName,
+                text: dec.text,
+                type: m.type,
+                status: 'delivered',
+                timestamp: m.createdAtMs,
+                mediaUrl: dec.mediaUrl ?? m.mediaUrl,
+                fileName: dec.fileName ?? m.fileName,
+                fileSize: dec.fileSize ?? m.fileSize,
+                durationSeconds: m.durationSeconds,
+                isEdited: m.isEdited,
+                isDeletedForEveryone: m.isDeleted,
+                isEncrypted: dec.wasEncrypted,
+                replyTo: m.replyToId
+                  ? {
+                      id: m.replyToId,
+                      senderName: 'Mensaje',
+                      text: dec.replyToText ?? m.replyToText ?? '',
+                      type: 'text'
+                    }
+                  : undefined
+              };
+            })
+          );
+
+          if (cancelled) return;
+
+          if (initialSnapshotLoaded && mapped.length > prevCount) {
+            const latest = mapped[mapped.length - 1];
+            if (latest && latest.senderId !== currentUserRef.current.id) {
+              try {
+                const ctx = new (window.AudioContext || (window as any).webkitAudioContext)();
+                const osc = ctx.createOscillator();
+                const gain = ctx.createGain();
+                osc.connect(gain);
+                gain.connect(ctx.destination);
+                osc.frequency.setValueAtTime(800, ctx.currentTime);
+                gain.gain.setValueAtTime(0.08, ctx.currentTime);
+                gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.2);
+                osc.start();
+                osc.stop(ctx.currentTime + 0.2);
+              } catch {}
+            }
+          }
+          initialSnapshotLoaded = true;
+          prevCount = mapped.length;
+
+          setMessages(prev => ({
+            ...prev,
+            [activeConversationId]: mapped
+          }));
+        }
+      );
+
+      setConversations(prev =>
+        prev.map(c => (c.id === activeConversationId ? { ...c, unreadCount: 0 } : c))
+      );
+
+      return () => {
+        cancelled = true;
+        unsubMessages();
+      };
+    }
 
     fetch(`/api/messages?conversationId=${activeConversationId}`, {
       headers: getAuthHeaders()
     })
       .then(res => res.ok ? res.json() : [])
-      .then(serverMsgs => {
-        if (Array.isArray(serverMsgs) && serverMsgs.length > 0) {
-          const mapped: Message[] = serverMsgs.map(m => ({
-            id: m.id,
-            conversationId: m.conversationId,
-            senderId: m.senderId,
-            senderName: m.senderName,
-            text: m.text,
-            type: m.type as MessageType,
-            status: m.status,
-            timestamp: m.timestamp,
-            mediaUrl: m.mediaUrl,
-            fileName: m.fileName,
-            fileSize: m.fileSize,
-            durationSeconds: m.durationSeconds,
-            waveform: m.waveform,
-            location: m.location,
-            contact: m.contact,
-            poll: m.poll,
-            productCard: m.productCard,
-            isSilent: m.isSilent,
-            isScheduled: m.isScheduled,
-            scheduledTime: m.scheduledTime,
-            viewsCount: m.viewsCount,
-            isStarred: m.isStarred,
-            isPinned: m.isPinned,
-            isEdited: m.isEdited,
-            isDeletedForEveryone: m.isDeletedForEveryone,
-            deletedForUserIds: m.deletedForUserIds,
-            reactions: m.reactions,
-            replyTo: m.replyToId ? {
-              id: m.replyToId,
-              senderName: 'Mensaje',
-              text: m.replyToText || '',
-              type: 'text'
-            } : undefined
-          }));
+      .then(async serverMsgs => {
+        if (!Array.isArray(serverMsgs) || serverMsgs.length === 0 || cancelled) return;
+        const token = safeStorageGet('nakeic_auth_token') || undefined;
+        const identity = await ensureClientE2eeIdentity(
+          currentUserRef.current.id,
+          token,
+          auth.currentUser?.uid || currentUserRef.current.firebaseUid
+        );
+        const peerJwk = await resolvePeerPublicJwk(activeConversationId);
+
+        const mapped: Message[] = await Promise.all(
+          serverMsgs.map(async m => {
+            const dec = await decryptChatMessageE2ee({
+              conversationId: activeConversationId,
+              rawText: m.text || '',
+              localPrivateJwk: identity?.privateJwk,
+              localPublicJwk: identity?.publicJwk,
+              peerPublicJwk: peerJwk
+            });
+            return {
+              id: m.id,
+              conversationId: m.conversationId,
+              senderId: m.senderId,
+              senderName: m.senderName,
+              text: dec.text,
+              type: m.type as MessageType,
+              status: m.status,
+              timestamp: m.timestamp,
+              mediaUrl: dec.mediaUrl ?? m.mediaUrl,
+              fileName: dec.fileName ?? m.fileName,
+              fileSize: dec.fileSize ?? m.fileSize,
+              durationSeconds: m.durationSeconds,
+              waveform: m.waveform,
+              location: m.location,
+              contact: m.contact,
+              poll: m.poll,
+              productCard: m.productCard,
+              isSilent: m.isSilent,
+              isScheduled: m.isScheduled,
+              scheduledTime: m.scheduledTime,
+              viewsCount: m.viewsCount,
+              isStarred: m.isStarred,
+              isPinned: m.isPinned,
+              isEdited: m.isEdited,
+              isDeletedForEveryone: m.isDeletedForEveryone,
+              deletedForUserIds: m.deletedForUserIds,
+              isEncrypted: dec.wasEncrypted,
+              reactions: m.reactions,
+              replyTo: m.replyToId
+                ? {
+                    id: m.replyToId,
+                    senderName: 'Mensaje',
+                    text: dec.replyToText ?? m.replyToText ?? '',
+                    type: 'text'
+                  }
+                : undefined
+            };
+          })
+        );
+        if (!cancelled) {
           setMessages(prev => ({
             ...prev,
             [activeConversationId]: mapped
@@ -538,7 +1061,11 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       conversationId: activeConversationId,
       userId: currentUser.id
     });
-  }, [activeConversationId, currentUser.id]);
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeConversationId, currentUser.id, currentUser.firebaseUid]);
 
   const flushOfflineQueue = () => {
     if (offlineQueueRef.current.length === 0) return;
@@ -600,6 +1127,121 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     realtime.refreshIceServers();
     fetchInitialData(currentUser.id);
 
+    let unsubCloudUsers: (() => void) | null = null;
+    let unsubCloudChats: (() => void) | null = null;
+    let unsubCloudCalls: (() => void) | null = null;
+
+    const cleanupCloudListeners = () => {
+      try { unsubCloudUsers?.(); } catch {}
+      try { unsubCloudChats?.(); } catch {}
+      try { unsubCloudCalls?.(); } catch {}
+      unsubCloudUsers = null;
+      unsubCloudChats = null;
+      unsubCloudCalls = null;
+    };
+
+    const unsubFirebaseSync = onAuthStateChanged(auth, fbUser => {
+      cleanupCloudListeners();
+      if (!fbUser) return;
+
+      if (currentUserRef.current.firebaseUid !== fbUser.uid) {
+        setCurrentUser(prev => {
+          const next = { ...prev, firebaseUid: fbUser.uid };
+          safeStorageSet('nakeic_user', JSON.stringify(next));
+          return next;
+        });
+      }
+
+      if (fbUser.emailVerified) {
+        const activeTok = safeStorageGet('nakeic_auth_token') || undefined;
+        ensureClientE2eeIdentity(currentUserRef.current.id, activeTok, fbUser.uid)
+          .then(identity => {
+            const pubStr = identity ? JSON.stringify(identity.publicJwk) : undefined;
+            if (identity) {
+              setCurrentUser(prev => {
+                const next = { ...prev, firebaseUid: fbUser.uid, e2eePublicKey: pubStr, fingerprint: identity.safetyFingerprint };
+                safeStorageSet('nakeic_user', JSON.stringify(next));
+                return next;
+              });
+            }
+            return syncUserProfileToFirestore({
+              uid: fbUser.uid,
+              displayName: currentUserRef.current.displayName || fbUser.displayName || 'Usuario NAKEIC',
+              username: currentUserRef.current.username || 'usuario_nakeic',
+              bio: currentUserRef.current.bio || '',
+              avatarUrl: currentUserRef.current.avatarUrl || '',
+              email: fbUser.email || '',
+              phoneNumber: currentUserRef.current.phoneNumber || undefined,
+              e2eePublicKey: pubStr,
+              e2eeFingerprint: identity?.safetyFingerprint
+            });
+          })
+          .catch(() => {});
+      }
+
+      unsubCloudUsers = subscribePublicUsersDirectory(fsUsers => {
+        firestoreDirectoryRef.current = fsUsers;
+        rebuildMergedContacts(currentUserRef.current.id);
+        mergeAndSetConversations();
+      });
+
+      unsubCloudChats = subscribeFirestoreDirectChats(fbUser.uid, fsChats => {
+        cloudDirectChatsRef.current = fsChats;
+        mergeAndSetConversations();
+      });
+
+      unsubCloudCalls = subscribeIncomingFirestoreCalls(fbUser.uid, incomingCall => {
+        if (activeCallRef.current.isActive) return;
+        const matchedPeer = contactsRef.current.find(c => c.firebaseUid === incomingCall.callerUid);
+        setActiveCall({
+          isActive: true,
+          isIncoming: true,
+          contactName: incomingCall.callerName || matchedPeer?.name || 'Usuario NAKEIC',
+          contactAvatar: incomingCall.callerAvatar || matchedPeer?.avatarUrl || '/nakeic_logo.jpg',
+          callerId: matchedPeer?.id || `fs_${incomingCall.callerUid}`,
+          cloudCallId: incomingCall.callId,
+          isVideo: incomingCall.isVideo,
+          isMuted: false,
+          isSpeaker: true,
+          isCameraOff: false,
+          isFrontCamera: true,
+          durationSeconds: 0,
+          status: 'ringing',
+          offerSdp: incomingCall.offerSdp,
+          callerE2eePubKey: incomingCall.callerE2eePubKey,
+          callerFrameE2ee: incomingCall.callerFrameE2ee,
+          e2eeEnabled: Boolean(incomingCall.callerE2eePubKey)
+        });
+        soundEffects.startIncomingCallSound();
+      });
+
+      try {
+        const params = new URLSearchParams(window.location.search);
+        const connectParam = params.get('connect') || params.get('invite');
+        if (connectParam && connectParam.startsWith('fs_') && fbUser.emailVerified) {
+          const targetFbUid = connectParam.slice(3);
+          if (targetFbUid && targetFbUid !== fbUser.uid) {
+            const peer = contactsRef.current.find(c => c.firebaseUid === targetFbUid);
+            ensureFirestoreDirectChat(
+              {
+                uid: fbUser.uid,
+                displayName: currentUserRef.current.displayName || fbUser.displayName || 'Usuario NAKEIC',
+                avatarUrl: currentUserRef.current.avatarUrl || ''
+              },
+              {
+                uid: targetFbUid,
+                displayName: peer?.name || 'Usuario NAKEIC',
+                avatarUrl: peer?.avatarUrl || ''
+              }
+            )
+              .then(chat => setActiveConversationId(chat.chatId))
+              .catch(() => {});
+            window.history.replaceState({}, '', window.location.pathname);
+          }
+        }
+      } catch {}
+    });
+
     // Connect global NAKEIC Live WebSocket with authenticated identity so live rooms & alerts arrive immediately
     liveService.connect({
       token,
@@ -649,7 +1291,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         setActiveTab('chats');
         setPendingLiveNav({ roomId: liveParam, ts: Date.now() });
         window.history.replaceState({}, '', window.location.pathname);
-      } else if (connectParam && connectParam !== currentUser.id) {
+      } else if (connectParam && connectParam !== currentUser.id && !connectParam.startsWith('fs_')) {
         fetch('/api/conversations', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
@@ -727,27 +1369,51 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       });
     });
 
-    // 2. Incoming real-time message
-    const unsubMsg = realtime.on('chat:new_message', data => {
+    // 2. Incoming real-time message (decrypts E2EE envelope seamlessly)
+    const unsubMsg = realtime.on('chat:new_message', async data => {
       const { message, conversation } = data;
       const convId = message.conversationId;
+
+      const token = safeStorageGet('nakeic_auth_token') || undefined;
+      const identity = await ensureClientE2eeIdentity(
+        currentUserRef.current.id,
+        token,
+        auth.currentUser?.uid || currentUserRef.current.firebaseUid
+      );
+      const peerJwk = await resolvePeerPublicJwk(convId);
+      const dec = await decryptChatMessageE2ee({
+        conversationId: convId,
+        rawText: message.text || '',
+        localPrivateJwk: identity?.privateJwk,
+        localPublicJwk: identity?.publicJwk,
+        peerPublicJwk: peerJwk
+      });
 
       const formattedMsg: Message = {
         id: message.id,
         conversationId: convId,
         senderId: message.senderId,
         senderName: message.senderName,
-        text: message.text,
+        text: dec.text,
         type: message.type,
         status: 'delivered',
         timestamp: message.timestamp,
-        mediaUrl: message.mediaUrl,
-        fileName: message.fileName,
-        fileSize: message.fileSize,
-        durationSeconds: message.durationSeconds
+        mediaUrl: dec.mediaUrl ?? message.mediaUrl,
+        fileName: dec.fileName ?? message.fileName,
+        fileSize: dec.fileSize ?? message.fileSize,
+        durationSeconds: message.durationSeconds,
+        isEncrypted: dec.wasEncrypted,
+        replyTo: message.replyToId
+          ? {
+              id: message.replyToId,
+              senderName: 'Mensaje',
+              text: dec.replyToText ?? message.replyToText ?? '',
+              type: 'text'
+            }
+          : undefined
       };
 
-      // Append message
+      // Append / replace optimistic copy
       setMessages(prev => ({
         ...prev,
         [convId]: [...(prev[convId] || []).filter(m => m.id !== message.id), formattedMsg]
@@ -764,7 +1430,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
                   title: conversation?.title || c.title,
                   avatarUrl: conversation?.avatarUrl || c.avatarUrl,
                   lastMessage: formattedMsg,
-                  unreadCount: activeConversationId === convId ? 0 : (c.unreadCount || 0) + 1
+                  unreadCount: activeConvIdRef.current === convId ? 0 : (c.unreadCount || 0) + 1
                 }
               : c
           );
@@ -944,6 +1610,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         contactName: data.callerName,
         contactAvatar: data.callerAvatar,
         callerId: data.callerId,
+        callId: data.callId,
         isVideo: data.isVideo,
         isMuted: false,
         isSpeaker: true,
@@ -951,21 +1618,29 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         isFrontCamera: true,
         durationSeconds: 0,
         status: 'ringing',
-        offerSdp: data.offerSdp
+        offerSdp: data.offerSdp,
+        cloudCallId: undefined,
+        callerE2eePubKey: data.callerE2eePubKey,
+        callerFrameE2ee: data.callerFrameE2ee,
+        e2eeEnabled: Boolean(data.callerE2eePubKey),
+        e2eeSasCode: undefined
       });
 
-      // Play ringing chime
-      try {
-        const ctx = new (window.AudioContext || (window as any).webkitAudioContext)();
-        const osc = ctx.createOscillator();
-        const gain = ctx.createGain();
-        osc.connect(gain);
-        gain.connect(ctx.destination);
-        osc.frequency.setValueAtTime(440, ctx.currentTime);
-        gain.gain.setValueAtTime(0.1, ctx.currentTime);
-        osc.start();
-        osc.stop(ctx.currentTime + 0.4);
-      } catch (e) {}
+      // Play invented NAKEIC Aurora Halo incoming call chime
+      soundEffects.startIncomingCallSound();
+    });
+
+    // 6b. WebRTC: Ephemeral ECDH + SAS + AES-256-GCM Frame Encryption ready
+    const unsubE2eeReady = realtime.on('webrtc:e2ee_ready', (data: { sasCode?: string; frameMode?: 'aes-gcm-frames' | 'dtls-srtp' }) => {
+      setActiveCall(prev => {
+        if (!prev.isActive) return prev;
+        return {
+          ...prev,
+          e2eeEnabled: true,
+          e2eeSasCode: data?.sasCode || prev.e2eeSasCode,
+          e2eeFrameMode: data?.frameMode || prev.e2eeFrameMode
+        };
+      });
     });
 
     // 7. WebRTC: Call Accepted by remote peer (move to connecting until ICE reaches connected)
@@ -1019,6 +1694,9 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
     // 9. WebRTC: Call Ended
     const unsubCallEnded = realtime.on('webrtc:call_ended', () => {
+      if (activeCallRef.current.isActive) {
+        soundEffects.playCallEnded();
+      }
       if (callTimerRef.current) {
         clearInterval(callTimerRef.current);
         callTimerRef.current = null;
@@ -1028,7 +1706,14 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       setActiveCall(prev => ({
         ...prev,
         isActive: false,
-        status: 'ended'
+        status: 'ended',
+        cloudCallId: undefined,
+        errorMessage: undefined,
+        e2eeEnabled: undefined,
+        e2eeSasCode: undefined,
+        e2eeFrameMode: undefined,
+        callerE2eePubKey: undefined,
+        callerFrameE2ee: undefined
       }));
     });
 
@@ -1098,29 +1783,70 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     });
 
     // 11d. Offline Messages Sync upon reconnection
-    const unsubOfflineSync = realtime.on('chat:offline_sync', data => {
-      const { messages } = data;
-      if (Array.isArray(messages)) {
-        messages.forEach((msg: any) => {
+    const unsubOfflineSync = realtime.on('chat:offline_sync', async data => {
+      const { messages: rawMsgs } = data;
+      if (Array.isArray(rawMsgs)) {
+        const token = safeStorageGet('nakeic_auth_token') || undefined;
+        const identity = await ensureClientE2eeIdentity(
+          currentUserRef.current.id,
+          token,
+          auth.currentUser?.uid || currentUserRef.current.firebaseUid
+        );
+        for (const msg of rawMsgs) {
+          const peerJwk = await resolvePeerPublicJwk(msg.conversationId);
+          const dec = await decryptChatMessageE2ee({
+            conversationId: msg.conversationId,
+            rawText: msg.text || '',
+            localPrivateJwk: identity?.privateJwk,
+            localPublicJwk: identity?.publicJwk,
+            peerPublicJwk: peerJwk
+          });
+          const hydrated: Message = {
+            ...msg,
+            text: dec.text,
+            mediaUrl: dec.mediaUrl ?? msg.mediaUrl,
+            fileName: dec.fileName ?? msg.fileName,
+            fileSize: dec.fileSize ?? msg.fileSize,
+            isEncrypted: dec.wasEncrypted
+          };
           setMessages(prev => {
             const list = prev[msg.conversationId] || [];
             if (!list.some(m => m.id === msg.id)) {
-              return { ...prev, [msg.conversationId]: [...list, msg] };
+              return { ...prev, [msg.conversationId]: [...list, hydrated] };
             }
             return prev;
           });
-        });
+        }
       }
     });
 
     // 12. Message Edited Real-time Sync
-    const unsubMsgEdited = realtime.on('chat:message_edited', data => {
-      const { conversationId, messageId, newText, isEdited, editedAt } = data;
+    const unsubMsgEdited = realtime.on('chat:message_edited', async data => {
+      const { conversationId, messageId, newText, editedAt } = data;
+      let resolvedText = newText;
+      if (isE2eeEnvelope(newText)) {
+        const token = safeStorageGet('nakeic_auth_token') || undefined;
+        const identity = await ensureClientE2eeIdentity(
+          currentUserRef.current.id,
+          token,
+          auth.currentUser?.uid || currentUserRef.current.firebaseUid
+        );
+        const peerJwk = await resolvePeerPublicJwk(conversationId);
+        const dec = await decryptChatMessageE2ee({
+          conversationId,
+          rawText: newText,
+          localPrivateJwk: identity?.privateJwk,
+          localPublicJwk: identity?.publicJwk,
+          peerPublicJwk: peerJwk
+        });
+        resolvedText = dec.text;
+      }
+
       setMessages(prev => ({
         ...prev,
         [conversationId]: (prev[conversationId] || []).map(m =>
           m.id === messageId
-            ? { ...m, text: newText, isEdited: true, editedAt }
+            ? { ...m, text: resolvedText, isEdited: true, editedAt }
             : m
         )
       }));
@@ -1132,7 +1858,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
                 ...c,
                 lastMessage: {
                   ...c.lastMessage,
-                  text: newText,
+                  text: resolvedText,
                   isEdited: true
                 }
               }
@@ -1207,6 +1933,8 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     });
 
     return () => {
+      cleanupCloudListeners();
+      unsubFirebaseSync();
       unsubLiveRooms();
       unsubLiveStats();
       unsubAuthErr();
@@ -1222,6 +1950,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       unsubStatusDeleted();
       unsubLiveNotification();
       unsubIncomingCall();
+      unsubE2eeReady();
       unsubCallAccepted();
       unsubIceState();
       unsubCallError();
@@ -1241,15 +1970,25 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     };
   }, [currentUser.id, currentUser.displayName, currentUser.avatarUrl, isAuthenticated]);
 
-  // Real Send Message via WebSockets with Offline Outbox Queue
+  // Real Send Message via Firestore Cloud (dm_) or WebSockets (groups/channels) with E2EE AES-256-GCM
   const sendMessage = async (
     conversationId: string,
     text: string,
     type: MessageType = 'text',
     attachment?: Partial<Message>
   ) => {
-    // Deterministic synchronized ID
     const msgId = `msg_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+    const conv = conversationsRef.current.find(c => c.id === conversationId);
+    const shouldTryE2ee = conversationId.startsWith('dm_') || Boolean(conv && !conv.isGroup && !conv.isChannel);
+
+    let wireText = text;
+    let encryptedPreview: string | undefined;
+    let isE2eeProtected = false;
+    let wireMediaUrl = attachment?.mediaUrl;
+    let wireFileName = attachment?.fileName;
+    let wireFileSize = attachment?.fileSize;
+    let wireReplyToText = attachment?.replyTo?.text;
+
     const optimisticMsg: Message = {
       id: msgId,
       conversationId,
@@ -1259,6 +1998,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       type,
       status: isOffline ? 'sending' : 'sent',
       timestamp: Date.now(),
+      isEncrypted: shouldTryE2ee,
       ...attachment
     };
 
@@ -1273,19 +2013,94 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       )
     );
 
+    if (shouldTryE2ee) {
+      const token = safeStorageGet('nakeic_auth_token') || undefined;
+      const myFbUid = auth.currentUser?.uid || currentUserRef.current.firebaseUid;
+      const identity = await ensureClientE2eeIdentity(currentUserRef.current.id, token, myFbUid);
+      const peerJwk = await resolvePeerPublicJwk(conversationId);
+
+      if (identity && peerJwk) {
+        const isCloudDm = conversationId.startsWith('dm_');
+        const canInlineMedia = !attachment?.mediaUrl || (isCloudDm ? attachment.mediaUrl.length <= 3500 : attachment.mediaUrl.length <= 60000);
+        try {
+          const encrypted = await encryptChatMessageE2ee({
+            conversationId,
+            localPrivateJwk: identity.privateJwk,
+            localPublicJwk: identity.publicJwk,
+            peerPublicJwk: peerJwk,
+            payload: {
+              text,
+              mediaUrl: canInlineMedia ? attachment?.mediaUrl : undefined,
+              fileName: attachment?.fileName,
+              fileSize: attachment?.fileSize,
+              replyToText: attachment?.replyTo?.text
+            }
+          });
+          if (!isCloudDm || encrypted.envelope.length <= 8192) {
+            wireText = encrypted.envelope;
+            encryptedPreview = encrypted.encryptedPreview;
+            isE2eeProtected = true;
+            if (canInlineMedia) wireMediaUrl = undefined;
+            wireFileName = undefined;
+            wireFileSize = undefined;
+            wireReplyToText = undefined;
+          }
+        } catch (err) {
+          console.warn('[NAKEIC E2EE] Fallback send notice:', err);
+        }
+      }
+    }
+
+    if (!isE2eeProtected) {
+      setMessages(prev => ({
+        ...prev,
+        [conversationId]: (prev[conversationId] || []).map(m =>
+          m.id === msgId ? { ...m, isEncrypted: false } : m
+        )
+      }));
+    }
+
+    if (conversationId.startsWith('dm_')) {
+      await sendFirestoreDirectMessage(conversationId, {
+        messageId: msgId,
+        senderName: currentUser.displayName,
+        type,
+        text: wireText,
+        previewText: encryptedPreview,
+        mediaUrl: wireMediaUrl,
+        fileName: wireFileName,
+        fileSize: wireFileSize,
+        durationSeconds: attachment?.durationSeconds,
+        replyToId: attachment?.replyTo?.id,
+        replyToText: wireReplyToText
+      });
+      return;
+    }
+
     if (isOffline) {
       // Enqueue to outbox for automatic sync upon reconnection
-      offlineQueueRef.current.push({ conversationId, text, type, attachment });
+      offlineQueueRef.current.push({
+        conversationId,
+        text: wireText,
+        type,
+        attachment: {
+          ...attachment,
+          mediaUrl: wireMediaUrl,
+          fileName: wireFileName,
+          fileSize: wireFileSize
+        }
+      });
     } else {
       realtime.send('chat:send_message', {
         id: msgId,
         conversationId,
         senderId: currentUser.id,
-        text,
+        text: wireText,
+        encryptedPreview,
         messageType: type,
-        mediaUrl: attachment?.mediaUrl,
-        fileName: attachment?.fileName,
-        fileSize: attachment?.fileSize,
+        mediaUrl: wireMediaUrl,
+        fileName: wireFileName,
+        fileSize: wireFileSize,
         durationSeconds: attachment?.durationSeconds,
         waveform: attachment?.waveform,
         location: attachment?.location,
@@ -1297,7 +2112,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         scheduledTime: attachment?.scheduledTime,
         viewsCount: attachment?.viewsCount,
         replyToId: attachment?.replyTo?.id,
-        replyToText: attachment?.replyTo?.text
+        replyToText: wireReplyToText
       });
     }
   };
@@ -1401,6 +2216,11 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       };
     });
 
+    if (conversationId.startsWith('dm_')) {
+      softDeleteFirestoreDirectMessage(conversationId, messageId).catch(() => {});
+      return;
+    }
+
     realtime.send('chat:delete_message', {
       conversationId,
       messageId,
@@ -1484,12 +2304,41 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       )
     }));
 
-    realtime.send('chat:edit_message', {
-      conversationId,
-      messageId,
-      userId: currentUser.id,
-      newText
-    });
+    (async () => {
+      let wireText = newText;
+      const conv = conversationsRef.current.find(c => c.id === conversationId);
+      const shouldTryE2ee = conversationId.startsWith('dm_') || Boolean(conv && !conv.isGroup && !conv.isChannel);
+      if (shouldTryE2ee) {
+        const token = safeStorageGet('nakeic_auth_token') || undefined;
+        const myFbUid = auth.currentUser?.uid || currentUserRef.current.firebaseUid;
+        const identity = await ensureClientE2eeIdentity(currentUserRef.current.id, token, myFbUid);
+        const peerJwk = await resolvePeerPublicJwk(conversationId);
+        if (identity && peerJwk) {
+          const encrypted = await encryptChatMessageE2ee({
+            conversationId,
+            localPrivateJwk: identity.privateJwk,
+            localPublicJwk: identity.publicJwk,
+            peerPublicJwk: peerJwk,
+            payload: { text: newText }
+          });
+          if (!conversationId.startsWith('dm_') || encrypted.envelope.length <= 8192) {
+            wireText = encrypted.envelope;
+          }
+        }
+      }
+
+      if (conversationId.startsWith('dm_')) {
+        editFirestoreDirectMessage(conversationId, messageId, wireText).catch(() => {});
+        return;
+      }
+
+      realtime.send('chat:edit_message', {
+        conversationId,
+        messageId,
+        userId: currentUser.id,
+        newText: wireText
+      });
+    })().catch(() => {});
   };
 
   const votePoll = (conversationId: string, messageId: string, optionId: string) => {
@@ -1547,46 +2396,12 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   };
 
   const forwardMessage = async (targetConversationId: string, message: Message) => {
-    const forwardedMsg: Message = {
-      ...message,
-      id: 'fwd_' + Date.now(),
-      conversationId: targetConversationId,
-      senderId: currentUser.id,
-      senderName: currentUser.displayName,
-      timestamp: Date.now(),
-      status: isOffline ? 'sending' : 'sent'
-    };
-    setMessages(prev => ({
-      ...prev,
-      [targetConversationId]: [...(prev[targetConversationId] || []), forwardedMsg]
-    }));
-    setConversations(prev =>
-      prev.map(c =>
-        c.id === targetConversationId ? { ...c, lastMessage: forwardedMsg } : c
-      )
-    );
-    if (isOffline) {
-      offlineQueueRef.current.push({
-        conversationId: targetConversationId,
-        text: message.text || '',
-        type: message.type,
-        attachment: {
-          mediaUrl: message.mediaUrl,
-          fileName: message.fileName,
-          fileSize: message.fileSize
-        }
-      });
-    } else {
-      realtime.send('chat:send_message', {
-        id: forwardedMsg.id,
-        conversationId: targetConversationId,
-        text: message.text || '',
-        messageType: message.type,
-        mediaUrl: message.mediaUrl,
-        fileName: message.fileName,
-        fileSize: message.fileSize
-      });
-    }
+    await sendMessage(targetConversationId, message.text || '', message.type, {
+      mediaUrl: message.mediaUrl,
+      fileName: message.fileName,
+      fileSize: message.fileSize,
+      durationSeconds: message.durationSeconds
+    });
   };
 
   const toggleFollowChannel = (channelId: string) => {
@@ -1802,15 +2617,41 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     });
   };
 
-  // Real Conversation Creation
+  // Real Conversation Creation (Cloud Firestore for Firebase peers across devices, Express for local)
   const createConversation = async (contact: Contact): Promise<string> => {
+    const peerFirebaseUid = contact.firebaseUid || (contact.id.startsWith('fs_') ? contact.id.slice(3) : undefined);
+    const myFirebaseUid = auth.currentUser?.uid || currentUser.firebaseUid;
+
+    if (peerFirebaseUid && myFirebaseUid && peerFirebaseUid !== myFirebaseUid && auth.currentUser?.emailVerified) {
+      const chat = await ensureFirestoreDirectChat(
+        {
+          uid: myFirebaseUid,
+          displayName: currentUser.displayName,
+          avatarUrl: currentUser.avatarUrl
+        },
+        {
+          uid: peerFirebaseUid,
+          displayName: contact.name,
+          avatarUrl: contact.avatarUrl
+        }
+      );
+      setActiveConversationId(chat.chatId);
+      return chat.chatId;
+    }
+
+    if (contact.id.startsWith('fs_')) {
+      throw new Error('Inicia sesión con Google para chatear en la nube entre dispositivos.');
+    }
+
     const res = await fetch('/api/conversations', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
       body: JSON.stringify({
         creatorId: currentUser.id,
         type: 'direct',
-        participantIds: [currentUser.id, contact.id]
+        participantIds: [currentUser.id, contact.id],
+        title: contact.name,
+        avatarUrl: contact.avatarUrl
       })
     });
     const conv = await res.json().catch(() => ({}));
@@ -1844,9 +2685,8 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     return conv.id;
   };
 
-  // Real WebRTC Calling implementation
+  // Real WebRTC Calling implementation (Cross-device Cloud Firestore + Local WebSocket)
   const startCall = async (contactName: string, contactAvatar: string, isVideo: boolean, targetUserId?: string) => {
-    // If targetUserId is not provided, deduce it from activeConversation or contacts
     let resolvedTargetId = targetUserId;
     if (!resolvedTargetId) {
       const found = contacts.find(c => c.name === contactName);
@@ -1856,6 +2696,20 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         resolvedTargetId = conv?.memberIds.find(id => id !== currentUser.id);
       }
     }
+
+    const matchedContact = contacts.find(c => c.id === resolvedTargetId || c.name === contactName);
+    let targetFirebaseUid = matchedContact?.firebaseUid || (resolvedTargetId?.startsWith('fs_') ? resolvedTargetId.slice(3) : undefined);
+
+    if (!targetFirebaseUid && activeConversationId?.startsWith('dm_')) {
+      const myUid = auth.currentUser?.uid || currentUser.firebaseUid;
+      const cloudChat = cloudDirectChatsRef.current.find(c => c.chatId === activeConversationId);
+      if (cloudChat && myUid) {
+        targetFirebaseUid = cloudChat.uidA === myUid ? cloudChat.uidB : cloudChat.uidA;
+      }
+    }
+
+    soundEffects.unlock();
+    soundEffects.startOutgoingCallSound();
 
     setActiveCall({
       isActive: true,
@@ -1873,7 +2727,33 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       targetUserId: resolvedTargetId
     });
 
-    if (resolvedTargetId) {
+    const canUseCloudCall = Boolean(
+      targetFirebaseUid &&
+      auth.currentUser?.emailVerified &&
+      targetFirebaseUid !== auth.currentUser?.uid
+    );
+
+    if (canUseCloudCall && targetFirebaseUid) {
+      try {
+        const { stream, callId } = await realtime.startFirestoreCall({
+          calleeUid: targetFirebaseUid,
+          callerName: currentUser.displayName,
+          callerAvatar: currentUser.avatarUrl,
+          calleeName: contactName,
+          isVideo
+        });
+        setLocalStream(stream);
+        setActiveCall(prev => ({ ...prev, cloudCallId: callId }));
+      } catch (err: any) {
+        setActiveCall(prev => ({
+          ...prev,
+          errorMessage: err?.message || 'Se requiere acceso real a micrófono/cámara.'
+        }));
+      }
+      return;
+    }
+
+    if (resolvedTargetId && !resolvedTargetId.startsWith('fs_')) {
       try {
         await realtime.refreshIceServers();
         const stream = await realtime.startCall(
@@ -1894,6 +2774,9 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const startGroupCall = async (conversationId: string, isVideo: boolean) => {
     const conv = conversations.find(c => c.id === conversationId);
     if (!conv) return;
+
+    soundEffects.unlock();
+    soundEffects.startOutgoingCallSound();
 
     setActiveCall({
       isActive: true,
@@ -1936,7 +2819,8 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   };
 
   const acceptCall = async () => {
-    if (!activeCall.offerSdp || !activeCall.callerId) return;
+    if (!activeCall.offerSdp || (!activeCall.callerId && !activeCall.cloudCallId)) return;
+    soundEffects.stopCallSounds();
 
     setActiveCall(prev => ({
       ...prev,
@@ -1947,13 +2831,27 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     }));
 
     try {
-      await realtime.refreshIceServers();
-      const stream = await realtime.acceptIncomingCall({
-        callerId: activeCall.callerId,
-        offerSdp: activeCall.offerSdp,
-        isVideo: activeCall.isVideo
-      });
-      setLocalStream(stream);
+      if (activeCall.cloudCallId) {
+        const stream = await realtime.acceptFirestoreIncomingCall({
+          callId: activeCall.cloudCallId,
+          offerSdp: activeCall.offerSdp,
+          isVideo: activeCall.isVideo,
+          callerE2eePubKey: activeCall.callerE2eePubKey,
+          callerFrameE2ee: activeCall.callerFrameE2ee
+        });
+        setLocalStream(stream);
+      } else if (activeCall.callerId) {
+        await realtime.refreshIceServers();
+        const stream = await realtime.acceptIncomingCall({
+          callId: activeCall.callId,
+          callerId: activeCall.callerId,
+          offerSdp: activeCall.offerSdp,
+          isVideo: activeCall.isVideo,
+          callerE2eePubKey: activeCall.callerE2eePubKey,
+          callerFrameE2ee: activeCall.callerFrameE2ee
+        });
+        setLocalStream(stream);
+      }
     } catch (err: any) {
       setActiveCall(prev => ({
         ...prev,
@@ -1963,8 +2861,9 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   };
 
   const rejectCall = () => {
-    if (activeCall.callerId) {
-      realtime.rejectCall(activeCall.callerId);
+    soundEffects.playCallEnded();
+    if (activeCall.cloudCallId || activeCall.callerId) {
+      realtime.rejectCall(activeCall.callerId || '', activeCall.cloudCallId);
     }
     if (callTimerRef.current) {
       clearInterval(callTimerRef.current);
@@ -1972,10 +2871,22 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     }
     setLocalStream(null);
     setRemoteStream(null);
-    setActiveCall(prev => ({ ...prev, isActive: false, status: 'ended', errorMessage: undefined }));
+    setActiveCall(prev => ({
+      ...prev,
+      isActive: false,
+      status: 'ended',
+      errorMessage: undefined,
+      cloudCallId: undefined,
+      e2eeEnabled: undefined,
+      e2eeSasCode: undefined,
+      e2eeFrameMode: undefined,
+      callerE2eePubKey: undefined,
+      callerFrameE2ee: undefined
+    }));
   };
 
   const endCall = () => {
+    soundEffects.playCallEnded();
     realtime.endCall();
     if (callTimerRef.current) {
       clearInterval(callTimerRef.current);
@@ -1999,7 +2910,18 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
     setLocalStream(null);
     setRemoteStream(null);
-    setActiveCall(prev => ({ ...prev, isActive: false, status: 'ended', errorMessage: undefined }));
+    setActiveCall(prev => ({
+      ...prev,
+      isActive: false,
+      status: 'ended',
+      errorMessage: undefined,
+      cloudCallId: undefined,
+      e2eeEnabled: undefined,
+      e2eeSasCode: undefined,
+      e2eeFrameMode: undefined,
+      callerE2eePubKey: undefined,
+      callerFrameE2ee: undefined
+    }));
   };
 
   const toggleMute = () => {
@@ -2234,6 +3156,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         logoutSession,
         registerOrSwitchUser,
         availableUsers,
+        refreshContacts,
         activeLiveRooms,
         pendingLiveNav,
         openLiveRoom,

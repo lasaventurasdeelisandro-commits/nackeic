@@ -1,13 +1,16 @@
-import React, { useState } from 'react';
-import { X, Search, Share2, Phone, Video, MessageSquare, Check, Copy } from 'lucide-react';
+import React, { useState, useEffect } from 'react';
+import { X, Search, Share2, Phone, Video, MessageSquare, Check, Copy, RefreshCw } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { Contact } from '../../types';
+import { getPublicAppOrigin } from '../../data/appConfig';
+import { Avatar } from '../common/Avatar';
 
 export const NewChatModal: React.FC = () => {
   const {
     isNewChatModalOpen,
     setIsNewChatModalOpen,
     contacts,
+    refreshContacts,
     currentUser,
     activeLiveRooms,
     createConversation,
@@ -18,14 +21,30 @@ export const NewChatModal: React.FC = () => {
 
   const [query, setQuery] = useState('');
   const [copiedAppLink, setCopiedAppLink] = useState(false);
+  const [isRefreshing, setIsRefreshing] = useState(false);
   const isDark = theme.mode === 'dark' || (theme.mode === 'system' && true);
+
+  useEffect(() => {
+    if (!isNewChatModalOpen) return;
+    setIsRefreshing(true);
+    refreshContacts().finally(() => setIsRefreshing(false));
+  }, [isNewChatModalOpen]);
 
   if (!isNewChatModalOpen) return null;
 
-  const appConnectUrl =
-    typeof window !== 'undefined'
-      ? `${window.location.origin}/?connect=${encodeURIComponent(currentUser.id)}`
-      : '';
+  const handleManualRefresh = async () => {
+    setIsRefreshing(true);
+    try {
+      await refreshContacts();
+    } finally {
+      setIsRefreshing(false);
+    }
+  };
+
+  const publicOrigin = getPublicAppOrigin();
+  const connectToken = currentUser.firebaseUid ? `fs_${currentUser.firebaseUid}` : currentUser.id;
+  const appConnectUrl = `${publicOrigin}/?connect=${encodeURIComponent(connectToken)}`;
+  const isDevHost = typeof window !== 'undefined' && window.location.hostname.includes('ais-dev-');
 
   const handleShareAppLink = async () => {
     if (!appConnectUrl) return;
@@ -71,13 +90,16 @@ export const NewChatModal: React.FC = () => {
       >
         {/* Header */}
         <div className="px-4 py-3 flex items-center justify-between border-b border-white/5 shrink-0">
-          <div>
+          <div className="min-w-0">
             <h3 className="text-sm font-bold">Conectar con Personas Reales</h3>
-            <p className="text-[10px] text-slate-400">Chatea, llama o entra directo a su En Vivo</p>
+            <p className="text-[11px] text-slate-400 truncate">
+              Abierto para toda la plataforma · Tu usuario:{' '}
+              <span className="text-cyan-400 font-semibold">@{currentUser.username || currentUser.displayName}</span>
+            </p>
           </div>
           <button
             onClick={() => setIsNewChatModalOpen(false)}
-            className="p-1.5 rounded-full hover:bg-white/10 text-slate-400 hover:text-white cursor-pointer"
+            className="p-1.5 rounded-full hover:bg-white/10 text-slate-400 hover:text-white cursor-pointer shrink-0"
           >
             <X className="w-5 h-5" />
           </button>
@@ -95,10 +117,14 @@ export const NewChatModal: React.FC = () => {
               </div>
               <div className="min-w-0">
                 <p className="text-xs font-bold text-cyan-300 truncate">Compartir mi enlace directo de NAKEIC</p>
-                <p className="text-[10px] text-slate-400 truncate">Para que cualquier persona real te escriba al instante</p>
+                <p className="text-[11px] text-slate-400 truncate">
+                  {isDevHost
+                    ? 'Envía el enlace público para conectar móvil y PC al instante'
+                    : 'Para que cualquier persona real te escriba al instante'}
+                </p>
               </div>
             </div>
-            <span className="px-2.5 py-1 rounded-xl bg-cyan-500 text-slate-950 text-[10px] font-bold flex items-center gap-1 shrink-0">
+            <span className="px-2.5 py-1 rounded-xl bg-cyan-500 text-slate-950 text-[11px] font-bold flex items-center gap-1 shrink-0">
               {copiedAppLink ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
               <span>{copiedAppLink ? 'Copiado' : 'Enviar'}</span>
             </span>
@@ -118,9 +144,19 @@ export const NewChatModal: React.FC = () => {
 
         {/* Contacts List */}
         <div className="flex-1 overflow-y-auto px-3 pt-3 space-y-2 pb-4 text-xs">
-          <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block px-2">
-            Usuarios reales en NAKEIC ({filtered.length})
-          </span>
+          <div className="flex items-center justify-between px-2">
+            <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider tabular-nums">
+              Usuarios reales en NAKEIC ({filtered.length})
+            </span>
+            <button
+              onClick={handleManualRefresh}
+              disabled={isRefreshing}
+              className="flex items-center gap-1 text-[11px] font-semibold text-cyan-400 hover:text-cyan-300 cursor-pointer disabled:opacity-60"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isRefreshing ? 'animate-spin' : ''}`} />
+              <span>{isRefreshing ? 'Actualizando...' : 'Actualizar'}</span>
+            </button>
+          </div>
           {filtered.length === 0 ? (
             <div className="py-12 text-center text-slate-400 text-xs">
               Aún no hay otros usuarios que coincidan con tu búsqueda. Comparte tu enlace directo arriba para conectar.
@@ -139,10 +175,11 @@ export const NewChatModal: React.FC = () => {
                       className="flex items-center gap-3 min-w-0 flex-1 text-left cursor-pointer"
                     >
                       <div className="relative shrink-0">
-                        <img
+                        <Avatar
                           src={c.avatarUrl}
-                          alt={c.name}
-                          className="w-10 h-10 rounded-full object-cover ring-1 ring-white/10"
+                          name={c.name || 'Usuario'}
+                          size="sm"
+                          className="ring-1 ring-white/10"
                         />
                         <span
                           className={`absolute bottom-0 right-0 w-3 h-3 rounded-full border-2 border-slate-900 ${
@@ -154,10 +191,10 @@ export const NewChatModal: React.FC = () => {
                         <div className="flex items-center gap-1.5">
                           <p className="font-semibold text-xs truncate">{c.name}</p>
                           {c.isOnline && (
-                            <span className="text-[9px] font-bold text-emerald-400 shrink-0">En línea</span>
+                            <span className="text-[10px] font-bold text-emerald-400 shrink-0">En línea</span>
                           )}
                         </div>
-                        <p className="text-[10px] text-slate-400 truncate">
+                        <p className="text-[11px] text-slate-400 truncate">
                           {c.username ? `@${c.username} · ` : ''}{c.bio || 'Disponible en NAKEIC'}
                         </p>
                       </div>

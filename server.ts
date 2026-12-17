@@ -34,16 +34,6 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const SERVER_STARTED_AT = Date.now();
 
-// Dynamic ephemeral test secret for local automated QA execution (no static keys)
-export const INTERNAL_TEST_SECRET = process.env.INTERNAL_TEST_SECRET || crypto.randomBytes(32).toString('hex');
-if (process.env.NODE_ENV !== 'production') {
-  try {
-    fs.writeFileSync(path.join(__dirname, '.test_ephemeral_token'), INTERNAL_TEST_SECRET, { mode: 0o600 });
-  } catch {
-    // Non-fatal
-  }
-}
-
 // Initialize PostgreSQL service check & transactional repository
 const pgService = new PostgresService();
 const nakeicRepository = new NakeicRepository();
@@ -337,9 +327,18 @@ interface DatabaseSchema {
 }
 
 // Production base rooms only (no simulated users, bots, or fake statuses)
-const LEGACY_SEED_USER_IDS = new Set(['user_ana', 'user_carlos', 'user_elena', 'user_me']);
-const LEGACY_SEED_CONV_IDS = new Set(['conv_saved_messages', 'conv_business_store', 'conv_telegram_channel', 'conv_ana_carlos']);
+const LEGACY_SEED_USER_IDS = new Set(['user_ana', 'user_carlos', 'user_elena', 'user_me', 'user_bot', 'user_alicia']);
+const LEGACY_SEED_CONV_IDS = new Set(['conv_saved_messages', 'conv_business_store', 'conv_telegram_channel', 'conv_ana_carlos', 'conv_alicia_beto', 'comm_1794235876713']);
 const LEGACY_SEED_STATUS_IDS = new Set(['st_1', 'st_2']);
+
+function isLegacyOrQaUserRecord(usr?: UserRecord): boolean {
+  if (!usr) return true;
+  if (LEGACY_SEED_USER_IDS.has(usr.id)) return true;
+  if (['Usuario A (Alicia)', 'Usuario B (Beto)', 'Host NAKEIC QA', 'Viewer QA', 'CoHost QA', 'Opponent PK QA', 'Usuario OTP Verificado', 'Carlos Silva', 'NAKEIC Bot 🤖', 'Alex Valenzuela'].includes(usr.displayName)) return true;
+  if (/^(host|viewer|guest|opp)_\d+/.test(usr.username || '') || ['alicia_nakeic', 'beto_nakeic', 'nakeicbot', 'alexv_nakeic'].includes(usr.username || '')) return true;
+  if (usr.phoneNumber === '+525577889900') return true;
+  return false;
+}
 
 const defaultCommunityGroup: ConversationRecord = {
   id: 'conv_group_general',
@@ -397,10 +396,13 @@ function loadDatabase(): DatabaseSchema {
   }
 
   const cleanedUsers: Record<string, UserRecord> = {};
+  const purgedUserIds = new Set<string>(LEGACY_SEED_USER_IDS);
   if (loadedDb?.users) {
     for (const [uid, usr] of Object.entries(loadedDb.users)) {
-      if (!LEGACY_SEED_USER_IDS.has(uid)) {
+      if (!isLegacyOrQaUserRecord(usr)) {
         cleanedUsers[uid] = usr;
+      } else {
+        purgedUserIds.add(uid);
       }
     }
   }
@@ -408,12 +410,19 @@ function loadDatabase(): DatabaseSchema {
   const cleanedConversations: Record<string, ConversationRecord> = {};
   if (loadedDb?.conversations) {
     for (const [cid, conv] of Object.entries(loadedDb.conversations)) {
-      if (!LEGACY_SEED_CONV_IDS.has(cid)) {
+      const cleanParticipants = Array.isArray(conv.participantIds)
+        ? conv.participantIds.filter(pid => !purgedUserIds.has(pid))
+        : [];
+      const isQaConversation =
+        LEGACY_SEED_CONV_IDS.has(cid) ||
+        ['Viewer QA', 'Grupo Ingeniería NAKEIC', 'Usuario B (Beto)', 'Carlos Silva', 'alicia beto', 'Comunidad Cripto NAKEIC'].includes(conv.title) ||
+        /QA|Prueba de envío|Mensaje de prueba|Mensaje misión diaria/i.test(conv.lastMessageText || '') ||
+        (cid !== 'conv_group_general' && Array.isArray(conv.participantIds) && conv.participantIds.length > 0 && cleanParticipants.length === 0);
+
+      if (!isQaConversation) {
         cleanedConversations[cid] = {
           ...conv,
-          participantIds: Array.isArray(conv.participantIds)
-            ? conv.participantIds.filter(pid => !LEGACY_SEED_USER_IDS.has(pid))
-            : []
+          participantIds: cleanParticipants
         };
       }
     }
@@ -425,8 +434,8 @@ function loadDatabase(): DatabaseSchema {
   const cleanedMessages: Record<string, MessageRecord[]> = {};
   if (loadedDb?.messages) {
     for (const [cid, list] of Object.entries(loadedDb.messages)) {
-      if (!LEGACY_SEED_CONV_IDS.has(cid) && Array.isArray(list)) {
-        const realMsgs = list.filter(m => !LEGACY_SEED_USER_IDS.has(m.senderId));
+      if (cleanedConversations[cid] && Array.isArray(list)) {
+        const realMsgs = list.filter(m => !purgedUserIds.has(m.senderId));
         if (realMsgs.length > 0) {
           cleanedMessages[cid] = realMsgs;
         }
@@ -435,14 +444,13 @@ function loadDatabase(): DatabaseSchema {
   }
 
   const cleanedStatuses: StatusRecord[] = Array.isArray(loadedDb?.statuses)
-    ? loadedDb.statuses.filter(s => !LEGACY_SEED_STATUS_IDS.has(s.id) && !LEGACY_SEED_USER_IDS.has(s.userId))
+    ? loadedDb.statuses.filter(s => !LEGACY_SEED_STATUS_IDS.has(s.id) && !purgedUserIds.has(s.userId))
     : [];
 
   const cleanedSessions: Record<string, SessionRecord[]> = {};
   if (loadedDb?.sessions) {
     for (const [uid, sessList] of Object.entries(loadedDb.sessions)) {
-      if (LEGACY_SEED_USER_IDS.has(uid)) continue;
-      // Purge any legacy or unauthenticated demo/seed sessions
+      if (purgedUserIds.has(uid)) continue;
       const validList = sessList.filter(s => !s.token.includes('seed') && !s.token.includes('demo'));
       if (validList.length > 0) {
         cleanedSessions[uid] = validList;
@@ -704,8 +712,6 @@ interface OtpEntry {
 const otpStore = new Map<string, OtpEntry>();
 // Rate Limiter: IP -> { count, resetAt }
 const ipRateLimitStore = new Map<string, { count: number; resetAt: number }>();
-// Secure Internal Test SMS Outbox (accessible only by authenticated QA test suite)
-const testSmsOutbox = new Map<string, { code: string; sentAt: number }>();
 
 function hashOtpCode(code: string, phoneNumber: string): string {
   return crypto.createHash('sha256').update(`${OTP_SECRET_SALT}:${phoneNumber}:${code}`).digest('hex');
@@ -762,7 +768,6 @@ async function verifyOtpProof(params: {
   if (consume) {
     entry.isUsed = true;
     otpStore.delete(cleanPhone);
-    testSmsOutbox.delete(cleanPhone);
   }
 
   return { ok: true, entry };
@@ -1247,8 +1252,8 @@ wss.on('connection', (ws: WebSocket) => {
 
           db.messages[conversationId].push(newMsg);
 
-          // Update conversation last message
-          conversation.lastMessageText = text || (messageType === 'voice' || messageType === 'audio' ? '🎤 Nota de voz' : messageType === 'image' ? '📷 Foto' : messageType === 'location' ? '📍 Ubicación' : messageType === 'contact' ? '👤 Contacto' : '📎 Archivo');
+          // Update conversation last message (store compact encrypted preview if provided)
+          conversation.lastMessageText = data.encryptedPreview || text || (messageType === 'voice' || messageType === 'audio' ? '🎤 Nota de voz' : messageType === 'image' ? '📷 Foto' : messageType === 'location' ? '📍 Ubicación' : messageType === 'contact' ? '👤 Contacto' : '📎 Archivo');
           conversation.lastMessageTime = newMsg.timestamp;
 
           // Filter out recipients that blocked the sender
@@ -1777,19 +1782,21 @@ wss.on('connection', (ws: WebSocket) => {
         case 'webrtc:call_user': {
           const authUserId = socketToUser.get(ws);
           if (!authUserId) break;
-          const { callerId, targetUserId, isVideo, offerSdp } = data || {};
+          const { callerId, targetUserId, isVideo, offerSdp, callId, callerE2eePubKey, callerFrameE2ee } = data || {};
           if (callerId && callerId !== authUserId) break;
           const callerUser = db.users[authUserId];
           broadcast({
             type: 'webrtc:incoming_call',
             data: {
-              callId: `call_${Date.now()}`,
+              callId: callId || `call_${Date.now()}`,
               callerId: authUserId,
               callerName: callerUser?.displayName || data?.callerName || 'Usuario NAKEIC',
               callerAvatar: callerUser?.avatarUrl || data?.callerAvatar || '',
               targetUserId,
               isVideo,
-              offerSdp
+              offerSdp,
+              callerE2eePubKey: typeof callerE2eePubKey === 'string' ? callerE2eePubKey.slice(0, 512) : undefined,
+              callerFrameE2ee: typeof callerFrameE2ee === 'boolean' ? callerFrameE2ee : undefined
             }
           }, [targetUserId]);
           break;
@@ -1799,10 +1806,17 @@ wss.on('connection', (ws: WebSocket) => {
         case 'webrtc:accept_call': {
           const authUserId = socketToUser.get(ws);
           if (!authUserId) break;
-          const { callerId, answerSdp } = data || {};
+          const { callerId, answerSdp, callId, calleeE2eePubKey, calleeFrameE2ee } = data || {};
           broadcast({
             type: 'webrtc:call_accepted',
-            data: { callerId, targetUserId: authUserId, answerSdp }
+            data: {
+              callerId,
+              targetUserId: authUserId,
+              answerSdp,
+              callId,
+              calleeE2eePubKey: typeof calleeE2eePubKey === 'string' ? calleeE2eePubKey.slice(0, 512) : undefined,
+              calleeFrameE2ee: typeof calleeFrameE2ee === 'boolean' ? calleeFrameE2ee : undefined
+            }
           }, [callerId]);
           break;
         }
@@ -4598,18 +4612,8 @@ app.post('/api/auth/otp/send', async (req, res) => {
   const clientIp = req.ip || '127.0.0.1';
   const now = Date.now();
 
-  // Check if request is authenticated from internal QA test runner
-  const internalKeyHeader = String(req.headers['x-nakeic-internal-key'] || '');
-  const isInternalTest = Boolean(
-    process.env.NODE_ENV !== 'production' &&
-    internalKeyHeader &&
-    INTERNAL_TEST_SECRET &&
-    internalKeyHeader.length === INTERNAL_TEST_SECRET.length &&
-    crypto.timingSafeEqual(Buffer.from(internalKeyHeader), Buffer.from(INTERNAL_TEST_SECRET))
-  );
-
-  // 1. IP Rate Limiting (max 10 requests per 10 minutes, exempt internal test runner)
-  if (!isInternalTest && clientIp !== '127.0.0.1' && clientIp !== '::1') {
+  // 1. IP Rate Limiting (max 10 requests per 10 minutes)
+  if (clientIp !== '127.0.0.1' && clientIp !== '::1') {
     let ipEntry = ipRateLimitStore.get(clientIp);
     if (!ipEntry || now > ipEntry.resetAt) {
       ipEntry = { count: 1, resetAt: now + 10 * 60 * 1000 };
@@ -4622,9 +4626,9 @@ app.post('/api/auth/otp/send', async (req, res) => {
     }
   }
 
-  // 2. Phone Rate Limiting (min 60 seconds interval, exempt internal authorized test runner)
+  // 2. Phone Rate Limiting (min 60 seconds interval)
   const existingOtp = otpStore.get(cleanPhone);
-  if (!isInternalTest && existingOtp && !existingOtp.isUsed && (now - existingOtp.lastRequestedAt < 60 * 1000)) {
+  if (existingOtp && !existingOtp.isUsed && (now - existingOtp.lastRequestedAt < 60 * 1000)) {
     const waitSeconds = Math.ceil((60 * 1000 - (now - existingOtp.lastRequestedAt)) / 1000);
     return res.status(429).json({ error: `Debe esperar ${waitSeconds} segundos antes de solicitar otro código OTP.` });
   }
@@ -4633,26 +4637,6 @@ app.post('/api/auth/otp/send', async (req, res) => {
   const code = crypto.randomInt(100000, 1000000).toString();
   const hashedCode = hashOtpCode(code, cleanPhone);
   const expiresAt = now + 5 * 60 * 1000; // 5 minutes validity
-
-  if (isInternalTest) {
-    otpStore.set(cleanPhone, {
-      hashedCode,
-      provider: 'internal_qa',
-      expiresAt,
-      attempts: 0,
-      lastRequestedAt: now,
-      isUsed: false
-    });
-    testSmsOutbox.set(cleanPhone, { code, sentAt: now });
-    return res.json({
-      success: true,
-      message: 'Código OTP registrado en outbox QA autorizado.',
-      phoneNumber: cleanPhone,
-      deliveryChannel: 'internal_qa',
-      deliveredExternally: false,
-      expiresInSeconds: 300
-    });
-  }
 
   // 4. Real External Carrier Dispatch (No simulated success!)
   const dispatch = await dispatchRealOtp({
@@ -4702,59 +4686,6 @@ app.post('/api/auth/otp/send', async (req, res) => {
     resendAfterSeconds: 60
   });
 });
-
-// Internal QA testing endpoint - Exclusively available in non-production environments with dynamic ephemeral key
-if (process.env.NODE_ENV !== 'production') {
-  app.post('/api/internal/test-sms-outbox', (req, res) => {
-    const authHeader = req.headers['authorization'];
-    const secretKey = (req.headers['x-nakeic-internal-key'] as string) || (authHeader?.startsWith('Bearer ') ? authHeader.substring(7) : undefined);
-    
-    if (!secretKey) {
-      return res.status(403).json({ error: 'Acceso denegado: token de prueba ausente.' });
-    }
-
-    const isValid = secretKey.length === INTERNAL_TEST_SECRET.length &&
-      crypto.timingSafeEqual(Buffer.from(secretKey), Buffer.from(INTERNAL_TEST_SECRET));
-
-    if (!isValid) {
-      return res.status(403).json({ error: 'Acceso denegado: token de prueba no autorizado.' });
-    }
-
-    const { phoneNumber } = req.body;
-    if (!phoneNumber) return res.status(400).json({ error: 'phoneNumber es requerido' });
-    const cleanPhone = phoneNumber.replace(/[\s\-\(\)\+]/g, '');
-    const entry = testSmsOutbox.get(cleanPhone);
-    if (!entry) return res.status(404).json({ error: 'No hay SMS en cola para este número' });
-    res.json({ success: true, phoneNumber: cleanPhone, lastDispatchedCode: entry.code, sentAt: entry.sentAt });
-  });
-
-  app.post('/api/internal/test-sign-wallet-webhook', (req, res) => {
-    const authHeader = req.headers['authorization'];
-    const secretKey = (req.headers['x-nakeic-internal-key'] as string) || (authHeader?.startsWith('Bearer ') ? authHeader.substring(7) : undefined);
-
-    if (!secretKey) {
-      return res.status(403).json({ error: 'Acceso denegado: token de prueba ausente.' });
-    }
-
-    const isValid = secretKey.length === INTERNAL_TEST_SECRET.length &&
-      crypto.timingSafeEqual(Buffer.from(secretKey), Buffer.from(INTERNAL_TEST_SECRET));
-
-    if (!isValid) {
-      return res.status(403).json({ error: 'Acceso denegado: token de prueba no autorizado.' });
-    }
-
-    const payload = req.body || {};
-    const signature = crypto
-      .createHmac('sha256', walletService.getWebhookSecret())
-      .update(JSON.stringify(payload))
-      .digest('hex');
-    res.json({ success: true, signature });
-  });
-} else {
-  app.all('/api/internal/*', (_req, res) => {
-    res.status(404).json({ error: 'Ruta no encontrada en entorno de producción.' });
-  });
-}
 
 // Verify OTP
 app.post('/api/auth/otp/verify', async (req, res) => {
@@ -5319,14 +5250,10 @@ app.get('/api/miniapps', (req, res) => {
   ]);
 });
 
-// Business Tools: Quick Replies
+// Business Tools: Quick Replies (real user-saved entries only)
 app.get('/api/business/quick-replies', (req, res) => {
-  const userId = (req.query.userId as string) || 'default';
-  const list = (db.quickReplies && db.quickReplies[userId]) || [
-    { id: 'qr_1', shortcut: '/hola', text: '¡Hola! Gracias por comunicarte con nosotros. ¿En qué podemos ayudarte hoy?' },
-    { id: 'qr_2', shortcut: '/precio', text: 'Nuestros planes y precios oficiales están disponibles en: https://nakeic.chat/precios' },
-    { id: 'qr_3', shortcut: '/horario', text: 'Nuestro horario de atención es de lunes a viernes de 9:00 a 18:00 (hora local).' }
-  ];
+  const userId = (req.query.userId as string) || extractUserIdFromAuth(req) || '';
+  const list = (userId && db.quickReplies && db.quickReplies[userId]) || [];
   res.json(list);
 });
 
@@ -5359,27 +5286,10 @@ app.delete('/api/business/quick-replies/:id', requireAuth, (req: AuthenticatedRe
   res.json({ success: true, id });
 });
 
-// Business Tools: Catalog
+// Business Tools: Catalog (real user-saved products only)
 app.get('/api/business/catalog', (req, res) => {
-  const userId = (req.query.userId as string) || 'default';
-  const list = (db.businessCatalogs && db.businessCatalogs[userId]) || [
-    {
-      id: 'prod_titan',
-      title: 'NAKEIC Titan Security Phone',
-      price: '$799 USD',
-      description: 'Hardware cifrado con microcontrolador independiente y arquitectura anti-vulnerabilidades.',
-      imageUrl: '/nakeic_logo.jpg',
-      category: 'Dispositivos'
-    },
-    {
-      id: 'prod_key',
-      title: 'NAKEIC Hardware Key FIDO2',
-      price: '$49 USD',
-      description: 'Llave criptográfica USB-C / NFC para autenticación biométrica y E2EE.',
-      imageUrl: '/nakeic_logo.jpg',
-      category: 'Seguridad'
-    }
-  ];
+  const userId = (req.query.userId as string) || extractUserIdFromAuth(req) || '';
+  const list = (userId && db.businessCatalogs && db.businessCatalogs[userId]) || [];
   res.json(list);
 });
 
@@ -5402,7 +5312,17 @@ app.post('/api/business/catalog', requireAuth, (req: AuthenticatedRequest, res) 
   };
   db.businessCatalogs[uid].push(prod);
   saveDatabase(db);
-  res.json({ success: true, product: prod });
+  res.json({ success: true, item: prod, product: prod });
+});
+
+app.delete('/api/business/catalog/:id', requireAuth, (req: AuthenticatedRequest, res) => {
+  const { id } = req.params;
+  const uid = req.user!.id;
+  if (db.businessCatalogs && db.businessCatalogs[uid]) {
+    db.businessCatalogs[uid] = db.businessCatalogs[uid].filter(p => p.id !== id);
+    saveDatabase(db);
+  }
+  res.json({ success: true, id });
 });
 
 // Commercial and Monetization API Endpoints (Bloque 8)

@@ -11,9 +11,13 @@ import { DownloadApkModal } from '../modals/DownloadApkModal';
 
 interface MainTabsScreenProps {
   isDesktopSidebar?: boolean;
+  onReturnHome?: () => void;
 }
 
-export const MainTabsScreen: React.FC<MainTabsScreenProps> = ({ isDesktopSidebar = false }) => {
+export const MainTabsScreen: React.FC<MainTabsScreenProps> = ({
+  isDesktopSidebar = false,
+  onReturnHome
+}) => {
   const {
     activeTab,
     setActiveTab,
@@ -90,15 +94,32 @@ export const MainTabsScreen: React.FC<MainTabsScreenProps> = ({ isDesktopSidebar
         }}
       >
         {/* Brand Wordmark */}
-        <div className="flex items-center gap-2.5 min-w-0 shrink-0">
-          <NakeicLogo size="xs" variant="icon" className="!w-9 !h-9" />
-          <span
-            className="text-base font-extrabold tracking-tight whitespace-nowrap shrink-0"
-            style={{ color: isDark ? '#F8FAFC' : '#0F172A' }}
+        {onReturnHome ? (
+          <button
+            type="button"
+            onClick={onReturnHome}
+            title="Volver a NAKEIC Mensajería y En Vivo"
+            className="min-h-[44px] flex items-center gap-2.5 min-w-0 shrink-0 cursor-pointer hover:opacity-85 transition-opacity"
           >
-            NAKEIC
-          </span>
-        </div>
+            <NakeicLogo size="xs" variant="icon" className="!w-9 !h-9" />
+            <span
+              className="text-base font-extrabold tracking-tight whitespace-nowrap shrink-0"
+              style={{ color: isDark ? '#F8FAFC' : '#0F172A' }}
+            >
+              NAKEIC
+            </span>
+          </button>
+        ) : (
+          <div className="flex items-center gap-2.5 min-w-0 shrink-0">
+            <NakeicLogo size="xs" variant="icon" className="!w-9 !h-9" />
+            <span
+              className="text-base font-extrabold tracking-tight whitespace-nowrap shrink-0"
+              style={{ color: isDark ? '#F8FAFC' : '#0F172A' }}
+            >
+              NAKEIC
+            </span>
+          </div>
+        )}
 
         {/* Intermittent Live Telemetry Trigger (pulsing only when real streams are live) */}
         <button

@@ -13,6 +13,7 @@ import {
   Users
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
+import { soundEffects } from '../../services/soundEffects';
 
 export const ActiveCallModal: React.FC = () => {
   const {
@@ -48,6 +49,45 @@ export const ActiveCallModal: React.FC = () => {
       remoteAudioRef.current.srcObject = remoteStream;
     }
   }, [remoteStream, activeCall.isVideo]);
+
+  const prevStatusRef = useRef<string | undefined>(undefined);
+
+  // Sync signature NAKEIC call sound with active call lifecycle
+  useEffect(() => {
+    const prevStatus = prevStatusRef.current;
+    prevStatusRef.current = activeCall.isActive ? activeCall.status : 'ended';
+
+    if (!activeCall.isActive || activeCall.status === 'ended') {
+      soundEffects.stopCallSounds();
+      return;
+    }
+
+    if (activeCall.status === 'ringing') {
+      if (activeCall.isIncoming) {
+        soundEffects.startIncomingCallSound();
+      } else {
+        soundEffects.startOutgoingCallSound();
+      }
+      return;
+    }
+
+    if (activeCall.status === 'connected') {
+      if (prevStatus && prevStatus !== 'connected') {
+        soundEffects.playCallConnected();
+      } else {
+        soundEffects.stopCallSounds();
+      }
+      return;
+    }
+
+    soundEffects.stopCallSounds();
+  }, [activeCall.isActive, activeCall.isIncoming, activeCall.status]);
+
+  useEffect(() => {
+    return () => {
+      soundEffects.stopCallSounds();
+    };
+  }, []);
 
   if (!activeCall.isActive) return null;
 
@@ -169,7 +209,13 @@ export const ActiveCallModal: React.FC = () => {
       <div className="relative z-10 flex flex-col items-center gap-1 pt-4 text-center">
         <div className="flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/10 text-[11px] text-emerald-400 border border-emerald-400/20 backdrop-blur-md">
           {activeCall.isGroupCall ? <Users className="w-3.5 h-3.5" /> : <ShieldCheck className="w-3.5 h-3.5" />}
-          <span>{activeCall.isGroupCall ? 'Llamada Grupal NAKEIC' : 'Llamada Cifrada E2EE'}</span>
+          <span>
+            {activeCall.isGroupCall
+              ? 'Llamada Grupal NAKEIC'
+              : activeCall.e2eeFrameMode === 'aes-gcm-frames'
+              ? 'Llamada Cifrada E2EE · AES-256-GCM'
+              : 'Llamada Cifrada E2EE · ECDH P-256'}
+          </span>
         </div>
 
         <h3 className="text-xl font-bold mt-3 drop-shadow-md">
@@ -183,6 +229,20 @@ export const ActiveCallModal: React.FC = () => {
             ? 'Llamando...'
             : formatCallTimer(activeCall.durationSeconds)}
         </p>
+
+        {!activeCall.isGroupCall && activeCall.e2eeSasCode && (
+          <div
+            className="mt-2 px-3 py-1.5 rounded-xl bg-emerald-500/15 border border-emerald-400/30 backdrop-blur-md flex flex-col items-center gap-0.5"
+            title="Código SAS de verificación E2EE: compara estos dígitos y emojis con el otro dispositivo para confirmar privacidad total."
+          >
+            <span className="text-[10px] uppercase tracking-wider font-bold text-emerald-300">
+              Verificación E2EE {activeCall.e2eeFrameMode === 'aes-gcm-frames' ? '· Media AES-256-GCM' : '· DTLS-SRTP'}
+            </span>
+            <span className="font-mono text-xs font-extrabold tracking-widest text-white select-all">
+              {activeCall.e2eeSasCode}
+            </span>
+          </div>
+        )}
 
         {activeCall.errorMessage && (
           <div className="mt-2 px-3 py-2 rounded-xl bg-rose-600/90 border border-rose-400/50 text-white text-[11px] font-semibold max-w-xs shadow-lg">

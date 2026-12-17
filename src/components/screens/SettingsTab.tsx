@@ -1360,6 +1360,14 @@ export const SettingsTab: React.FC = () => {
               />
             </div>
           ))}
+          <button
+            type="button"
+            onClick={() => soundEffects.previewPremiumCallSound()}
+            className="w-full min-h-[44px] px-4 py-3 rounded-2xl bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/30 text-cyan-300 font-bold text-xs flex items-center justify-between cursor-pointer transition-colors"
+          >
+            <span>Tono de llamada NAKEIC (Pulso Álvarez)</span>
+            <span className="text-cyan-400">Escuchar muestra ›</span>
+          </button>
         </div>
       </div>
     );
@@ -1425,7 +1433,7 @@ export const SettingsTab: React.FC = () => {
                   Android Nativo
                 </span>
               </div>
-              <p className="text-[10px] text-slate-400">Instala NAKEIC en tu teléfono o escanea QR</p>
+              <p className="text-[10px] text-slate-400">Instala en tu móvil, comparte QR o sube el APK a Google Drive</p>
             </div>
           </div>
           <Download className="w-4 h-4 text-cyan-400 group-hover:translate-x-0.5 transition-transform" />
